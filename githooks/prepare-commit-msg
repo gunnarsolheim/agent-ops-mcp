@@ -1,0 +1,125 @@
+#!/bin/bash
+# agent-ops-hook prepare-commit-msg — marker used by `agent-ops install-hooks`; keep this line.
+# Stamps the Claude session that makes a commit: `Agent-Session: <sessionId> <name/pid>`.
+# Source: ~/src/agent-ops-mcp/githooks/. Install per clone with `agent-ops install-hooks <repo>`,
+# or copy it into a tracked .githooks/ as botrepo, trader and infra do.
+#
+# Why (2026-09-30, agent-ops DOGFOOD idea 2): the push check guessed a commit's session from
+# transcripts. That missed `-q` commits at first, reads UNKNOWN for a commit chained into the
+# same shell command as the check (snag 8), and loses every rebased or amended commit. The
+# trailer travels with the commit, so pre-push can read it exactly.
+#
+# The stamp is pushed wherever the repo goes. Per repo, `git config agentops.trailer`:
+#   full (default)  <sessionId> <name/pid>   — readable in `git log`
+#   id              <sessionId>              — a random UUID; no session name leaves the machine
+#   off             no stamp                 — pre-push falls back to transcripts
+# Outside a Claude session (a person at a terminal, cron) nothing is added. An amend by
+# another session replaces the stamp: the amender made the commit that gets pushed.
+# Rebase and cherry-pick keep the original stamp: the merge backend does run this hook for each
+# replayed commit (2026-10-14), so a replay is detected and left alone; the apply backend runs no hook.
+#
+# Also WARNS (never blocks) when a staged file was edited by another session that is still
+# running, since that file's last commit (scripts/dirty_by_session.py --staged --running-only):
+# explicit-path staging can't see that a shared file carries a peer's unfinished edits. The same
+# goes for your own background agent that is still running. `git config agentops.strict true`
+# also warns on staged changes none of your Edit/Write calls made (dirty_by_session.py --strict).
+# Journaled as hook-<repo>-commit. Only Edit/Write-tool edits are seen, not shell edits.
+set -u
+if [ -x "$0.local" ]; then                                   # a hook that was here first (install --chain)
+  "$0.local" "$@" || exit $?
+fi
+# Journal name: the main checkout's folder, also from a linked worktree (it said hook-<worktree>-…).
+repo_name() {
+  local c; c=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)
+  case $c in */.git) c=${c%/.git} ;; esac
+  c=${c##*/}; c=${c%.git}
+  [ -n "$c" ] || { c=$(git rev-parse --show-toplevel); c=${c##*/}; }
+  printf %s "$c" | tr -c 'A-Za-z0-9_-' '_' | cut -c1-50
+}
+AO=${AGENT_OPS_HOME:-$HOME/.local/share/agent-ops/current}   # a pinned release: `agent-ops pin`
+# Run agent-ops from $AO itself, not from wherever the venv's editable install points: with a
+# pinned copy (`agent-ops pin`), the checkout's uncommitted edits must never run here.
+export PYTHONPATH="$AO/src${PYTHONPATH:+:$PYTHONPATH}"
+# A check's verdict: exit 1 counts only with its closing `agent-ops-verdict: FAIL` line. A crash or a
+# syntax error also exits 1, and was reported as "another session's commits" (winbox review 2).
+checked() {   # usage: out=$(…); rc=$?; checked  → sets rc (99 = crashed) and strips the verdict line
+  local v; v=$(grep -x 'agent-ops-verdict: [A-Z]*' <<<"$out" | tail -1)
+  out=$(grep -v '^agent-ops-verdict: ' <<<"$out")
+  [ "$rc" = 1 ] && [ "$v" != "agent-ops-verdict: FAIL" ] && rc=99
+  return 0
+}
+[ -x "$AO/.venv/bin/python" ] && [ -f "$AO/scripts/commit_trailer.py" ] || exit 0
+
+if [ -f "$AO/scripts/dirty_by_session.py" ]; then
+  top=$(git rev-parse --show-toplevel)
+  strict=$(git config --type=bool --get agentops.strict 2>/dev/null || echo false)
+  out=$("$AO/.venv/bin/python" "$AO/scripts/dirty_by_session.py" "$top" --staged --running-only \
+        $([ "$strict" = true ] && echo --strict) 2>&1); rc=$?; checked
+  if [ $rc = 99 ]; then
+    printf 'prepare-commit-msg: agent-ops dirty check crashed; staged files NOT checked:\n%s\n' "$(tail -5 <<<"$out")" >&2
+  elif [ $rc = 1 ]; then
+    printf 'prepare-commit-msg: WARNING — staged files carry changes that may not be yours:\n%s\n' "$out" >&2
+    "$AO/.venv/bin/python" -m agent_ops.cli log "hook-$(repo_name)-commit" "WARN: $(grep -E 'OTHER|SUSPECT' <<<"$out" | head -3 | tr -s ' ' | tr '\n' ';')" \
+      >/dev/null 2>&1 || true
+  elif grep -q 'NOTE: ' <<<"$out"; then                    # strict: script-made by you — shown, journaled, quiet
+    printf 'prepare-commit-msg: note — staged files your own shell command wrote (strict):\n%s\n' \
+      "$(grep 'NOTE: ' <<<"$out" | grep -v '^NOTE (strict)')" >&2
+    "$AO/.venv/bin/python" -m agent_ops.cli log "hook-$(repo_name)-commit" "NOTE: $(grep 'NOTE: ' <<<"$out" | grep -v '^NOTE (strict)' | head -3 | tr -s ' ' | tr '\n' ';')" \
+      >/dev/null 2>&1 || true
+  fi
+fi
+
+mode=$(git config --get agentops.trailer || echo full)
+[ "$mode" = off ] && exit 0
+val=$("$AO/.venv/bin/python" "$AO/scripts/commit_trailer.py" "--mode=$mode") || exit 0
+[ -n "$val" ] || exit 0
+
+# An amend re-stamps the commit as the amender, so session B amending A's unpushed commit would
+# take it over and the push guard would pass. Warn when the stamp being replaced belongs to
+# another session that is still running (WSL test 2026-09-30).
+# Amend is read from git's own argv (/proc/$PPID/cmdline, as pre-commit does): with `--amend -m`
+# the source is "message" and the old stamp is already gone from the message file, so the stamp
+# is read from HEAD, which is still the commit being amended. `-c/-C <commit>` (source "commit",
+# no --amend) makes a new commit and doesn't warn. Without /proc: source "commit" = amend.
+amend=""
+if [ -r "/proc/$PPID/cmdline" ]; then
+  tr '\0' '\n' < "/proc/$PPID/cmdline" | grep -qx -- '--amend' && amend=1
+elif [ "${2:-}" = commit ]; then
+  amend=1
+fi
+if [ -n "$amend" ]; then
+  old=$(git log -1 --format=%B HEAD 2>/dev/null | git interpret-trailers --parse | sed -n 's/^Agent-Session: *//p' | head -1)
+  old_sid=${old%% *}; new_sid=${val%% *}
+  if [ -n "$old_sid" ] && [ "$old_sid" != "$new_sid" ] \
+     && "$AO/.venv/bin/python" "$AO/scripts/commit_trailer.py" "--running=$old_sid" >/dev/null 2>&1; then
+    echo "prepare-commit-msg: WARNING — amending a commit made by a running session ($old); it will be attributed to you" >&2
+    "$AO/.venv/bin/python" -m agent_ops.cli log "hook-$(repo_name)-commit" "WARN amend over running session: $old" >/dev/null 2>&1 || true
+  fi
+fi
+
+# A rebase (merge backend) or cherry-pick replays other commits through this hook (2026-10-14
+# review: B's `git rebase origin/main` inside a session re-stamped A's commits as B, and pre-push
+# then passed them as B's). In a replay the commit is still the original author's: keep the stamp
+# it carries, add none if it had none. Only an amend re-stamps. The apply backend runs no hook.
+replay=""
+if [ -d "$(git rev-parse --git-path rebase-merge)" ] || [ -d "$(git rev-parse --git-path rebase-apply)" ] \
+   || [ -f "$(git rev-parse --git-path CHERRY_PICK_HEAD)" ]; then
+  replay=1
+fi
+if [ -n "$replay" ] && [ -z "$amend" ]; then
+  old=$(git interpret-trailers --parse < "$1" | sed -n 's/^Agent-Session: *//p' | head -1)
+  old_sid=${old%% *}; new_sid=${val%% *}
+  if [ -n "$old_sid" ] && [ "$old_sid" != "$new_sid" ]; then
+    if "$AO/.venv/bin/python" "$AO/scripts/commit_trailer.py" "--running=$old_sid" >/dev/null 2>&1; then
+      echo "prepare-commit-msg: WARNING — replaying a commit made by a running session ($old); its stamp is kept, so your push will carry their unpushed work" >&2
+      "$AO/.venv/bin/python" -m agent_ops.cli log "hook-$(repo_name)-commit" "WARN kept stamp of running session through rebase/cherry-pick: $old" >/dev/null 2>&1 || true
+    else
+      "$AO/.venv/bin/python" -m agent_ops.cli log "hook-$(repo_name)-commit" "NOTE kept stamp through rebase/cherry-pick: $old" >/dev/null 2>&1 || true
+    fi
+  fi
+  exit 0
+fi
+
+# --where start: the stamp goes first in the trailer block, so a convention that ends the
+# message with Co-Authored-By still holds (WSL test 2026-09-30).
+git interpret-trailers --in-place --where start --if-exists replace --trailer "Agent-Session: $val" "$1"

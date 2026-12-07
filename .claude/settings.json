@@ -1,0 +1,14 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "AO=$HOME/.local/share/agent-ops/current; PYTHONPATH=$AO/src \"$AO/.venv/bin/python\" -m agent_ops.cli session-start || true"
+          }
+        ]
+      }
+    ]
+  }
+}

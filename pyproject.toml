@@ -1,0 +1,30 @@
+[project]
+name = "agent-ops-mcp"
+version = "0.1.0"
+description = "MCP server for coordinating multiple AI agents sharing a resource — expiring claims, an append-only journal, and health checks that answer with a fresh query, not a cached claim."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [{ name = "Solheim Solutions AS" }]
+dependencies = [
+    "mcp>=2.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+]
+
+[project.scripts]
+agent-ops = "agent_ops.cli:main"
+agent-ops-mcp = "agent_ops.server:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/agent_ops"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -1,0 +1,42 @@
+# agent-ops health-check registry. Copy to ~/.config/agent-ops/checks.toml
+# (or point AGENT_OPS_CHECKS at it). Re-read on every call; no restart needed.
+#
+# A check is OK when its command exits 0, FAIL on any other exit, and
+# UNKNOWN when it gives no answer (timeout, missing binary, killed).
+# Commands run as an argv list, never through a shell. An agent can only
+# name a check; it cannot pass a command.
+
+[checks.web]
+description = "the site answers over HTTPS"
+command = ["curl", "-fsS", "--max-time", "5", "-o", "/dev/null", "https://example.com/"]
+timeout = 10
+
+[checks.prometheus-ready]
+description = "Prometheus is ready (not just the port open)"
+command = ["curl", "-fsS", "--max-time", "5", "http://localhost:9090/-/ready"]
+timeout = 10
+
+[checks.disk-root]
+description = "/ has at least 10 % free"
+command = ["sh", "-c", "df --output=pcent / | tail -1 | tr -dc 0-9 | awk '{exit ($1 > 90)}'"]
+timeout = 5
+
+[checks.remote-script]
+description = "a check script on another host, over ssh"
+command = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "host", "/usr/local/bin/my-check"]
+timeout = 30
+unknown_exit_codes = [3, 255]   # the script's own UNKNOWN, and ssh: host unreachable
+
+[checks.repo-push]
+description = "before `git push` in a checkout several sessions share: whose commits would it ship?"
+command = ["/path/to/agent-ops-mcp/.venv/bin/python", "/path/to/agent-ops-mcp/scripts/unpushed_by_session.py", "/path/to/repo"]
+timeout = 30
+unknown_exit_codes = [3]        # a commit (or the caller) can't be attributed to a session
+
+# One check, many items: {arg} is filled from an allow-list (or arg_pattern), as one whole argv element.
+[checks.dirty]
+description = "which Claude session changed each uncommitted file in a repo (arg: the repo)"
+command = ["/path/to/agent-ops-mcp/.venv/bin/python", "/path/to/agent-ops-mcp/scripts/dirty_by_session.py", "{arg}"]
+args = ["/path/to/repo-a", "/path/to/repo-b"]
+timeout = 60
+unknown_exit_codes = [3]        # shell edits / ended sessions: look, nobody to ask
