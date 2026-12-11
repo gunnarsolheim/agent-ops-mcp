@@ -1,0 +1,12 @@
+3c3
+< 1. At commit `a211d56`, line 37 of `pyproject.toml` reads `line-length = 120`.
+---
+> 1. At commit `a211d56`, line 38 of `pyproject.toml` reads `line-length = 120`.
+5c5
+< 3. Commit `a211d56` added 53 lines across three files, 28 in `.github/workflows/test.yml`, 15 in `CHANGELOG.md` and 10 in `pyproject.toml`, and deleted none.
+---
+> 3. Commit `a211d56` added 53 lines across three files, 28 in `.github/workflows/test.yml`, 15 in `CHANGELOG.md` and 11 in `pyproject.toml`, and deleted none.
+7c7
+< 5. At commit `4a7b580`, `README.md` is 37,851 bytes.
+---
+> 5. At commit `4a7b580`, `README.md` is 37,581 bytes.

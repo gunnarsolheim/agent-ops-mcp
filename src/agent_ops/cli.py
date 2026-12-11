@@ -14,6 +14,8 @@ this tool doesn't need to relearn a command shape:
     agent-ops session-start                                 notes, held/expired/gone claims, release lag (quiet if none)
     agent-ops sessions [--hours 24] [--json]                running Claude sessions: repo, busy/idle, claims, unpushed, messages
     agent-ops claim-guard                                   PreToolUse hook: refuse a guarded Bash write without your claim
+    agent-ops hook <name>                                   run a guardrail hook (Claude Code hook JSON on stdin)
+    agent-ops hooks                                         list the guardrail hooks, one line each
     agent-ops doctor                                        DB, pinned release vs checkout, clones not on the list
     agent-ops report [--since 30d|pin] [--until pin]        usage measures, from the journal
     agent-ops check <name> [arg]  exit 0 OK, 2 FAIL, 3 UNKNOWN (Nagios convention); 64 = usage error
@@ -186,6 +188,10 @@ def main(argv: list[str] | None = None) -> int:
     p_sessions.add_argument("--hours", type=float, default=24, help="message window (default 24)")
     p_sessions.add_argument("--json", action="store_true", help="machine-readable (for a dashboard card)")
     sub.add_parser("claim-guard", help="Claude Code PreToolUse hook (stdin JSON): refuse a guarded Bash write without your claim")
+    from .guardrails import HOOKS
+    p_hook = sub.add_parser("hook", help="run a guardrail hook: Claude Code hook JSON on stdin (docs/GUARDRAILS.md)")
+    p_hook.add_argument("name", choices=sorted(HOOKS))
+    sub.add_parser("hooks", help="list the guardrail hooks with their event and one line each")
 
     p_report = sub.add_parser("report", help="counts usage measures (claims, refusals, pushes) from the journal")
     p_report.add_argument("--since", default="30d", help="45m, 2h, 30d, HH:MM (UTC), ISO 8601, or pin (the latest pin); default 30d")
@@ -224,6 +230,13 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "claim-guard":
         from .guard import run
         return run()
+    if args.cmd == "hook":
+        return HOOKS[args.name].load().main()
+    if args.cmd == "hooks":
+        for h in HOOKS.values():
+            where = f"{h.event}" + (f" [{h.matcher}]" if h.matcher else "")
+            print(f"  {h.name:<18} {where:<30} {h.summary}")
+        return 0
     if args.cmd == "pin":
         from .install import InstallError, PinRaceError, pin
         try:

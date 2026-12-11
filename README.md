@@ -551,6 +551,32 @@ session that is no longer running are flagged. It reads Claude Code's session re
 and transcripts (see `sessions.py` for the transcript facts it relies on, including how a
 `/clear` is followed back), and is read-only.
 
+## Guardrails
+
+Claims and locks coordinate sessions; they don't stop one session from telling another something
+false. The guardrails are Claude Code hooks for that, and for shell habits that hide their own
+failure:
+
+- **Claims:** a commit hash that exists in no repo (`hash-check`), "pushed" when the push failed
+  (`pushed-check`), `~70` or `about 14 MB` that nobody measured, or an approximate clock time
+  (`approx-check`), `<host>` left in a command for the user (`placeholder-check`), a `git pull` handed
+  over while the repo has unpushed commits (`pull-before-push`), unpushed commits nobody mentioned
+  (`unpushed-notice`).
+- **Shell habits** (`bash-guard`, `commit-alone`): `git push | tail` masking a refused push, `pkill -f`
+  killing its own shell, `git reset` over another session's staged work, a `| head` listing reported
+  as a count, local times read as UTC, a `git commit` chained with work that a refusal would take down.
+
+```bash
+agent-ops hooks                                          # the list, one line each
+echo '{"tool_name":"Bash","tool_input":{"command":"git push 2>&1 | tail -1"}}' | agent-ops hook bash-guard   # exit 2
+```
+
+Each is pattern-shaped and advisory, and each rule traces to a mistake that reached a user or a peer.
+[`docs/GUARDRAILS.md`](docs/GUARDRAILS.md) has what each catches, the settings.json to register it, and
+what passes it. [`docs/VERIFY-CLAIMS.md`](docs/VERIFY-CLAIMS.md) is the method for the claims no
+pattern can see: a fresh agent tries to disprove each one from the live source, and a canary checks
+the checker.
+
 ## Development and trial tooling
 
 agent-ops is run on itself: its hooks use a pinned release, problems go into a snag log, and a report checks whether running it is worth the friction. None of this is needed to use claims, checks or hooks.
@@ -636,6 +662,7 @@ agent-ops hold 1a2b3c4 --note "asking my user"        # your own commit: refuse 
 agent-ops note --for my-repo "review the open snags"
 agent-ops session-start
 agent-ops sessions --hours 48
+agent-ops hooks                                         # guardrail hooks; run one with: agent-ops hook <name>
 agent-ops doctor
 agent-ops report --since 30d
 agent-ops report --since 30d --until pin                # the hooks as they were before the latest pin
