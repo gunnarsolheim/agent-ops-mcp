@@ -7,8 +7,11 @@ from datetime import datetime, timezone
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "orphan_sweep.py"
+needs_venv = pytest.mark.skipif(not (ROOT / ".venv/bin/agent-ops").exists(), reason="reads the journal with the project venv's CLI")
 
 
 def sh(cwd, *args):
@@ -39,6 +42,7 @@ def run(tmp_path, *extra):
     return p.returncode, p.stdout, env
 
 
+@needs_venv
 def test_a_dirty_file_no_session_made_is_an_orphan_and_journaled(tmp_path):
     (tmp_path / "src").mkdir()
     checkout(tmp_path / "src", "left", dirty=True)
@@ -102,6 +106,7 @@ def test_an_ended_sessions_shell_write_and_a_running_sessions_read_stay_orphans(
     assert "ORPHANS: 2 dirty file(s)" in out and "written by its shell" not in out, out
 
 
+@needs_venv
 def test_db_keeps_a_scratch_sweep_out_of_the_machine_journal_and_rows_carry_the_path(tmp_path):
     """Seen: scratch rows landed in the machine journal under a real-looking repo name."""
     (tmp_path / "src").mkdir()

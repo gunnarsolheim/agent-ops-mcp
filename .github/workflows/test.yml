@@ -16,13 +16,15 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
-      - name: Install
-        run: python -m pip install -e '.[dev]' ruff
+      - name: Install into the checkout's .venv (the hooks run it, as in the README)
+        run: |
+          python -m venv .venv
+          .venv/bin/pip install -e '.[dev]' ruff
       - name: Git identity for the hook tests
         run: |
           git config --global user.name "CI"
           git config --global user.email "ci@example.invalid"
       - name: Lint
-        run: ruff check src tests scripts
+        run: .venv/bin/ruff check src tests scripts
       - name: Test
-        run: python -m pytest -q
+        run: .venv/bin/python -m pytest -q -rs
