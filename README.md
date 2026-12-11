@@ -10,6 +10,20 @@ not. Every rule below was written after a real collision between two live
 agent sessions working against the same production system — see
 [`docs/DESIGN.md`](docs/DESIGN.md) for the incident each one traces to.
 
+## Quick start
+
+Python 3.11+ on Linux (process checks read `/proc`).
+
+```bash
+git clone https://github.com/gunnarsolheim/agent-ops-mcp.git && cd agent-ops-mcp
+python3 -m venv .venv && .venv/bin/pip install -e .
+.venv/bin/agent-ops claim deploy-prod "shipping v2" --until +20m
+.venv/bin/agent-ops status        # who holds what, until when
+.venv/bin/agent-ops release deploy-prod
+```
+
+Then [add the MCP server](#use-as-an-mcp-server) to each agent's client, so the agents claim, check and release themselves.
+
 ## What it does
 
 - **`claim` / `renew` / `release`** — an expiring lock on a named resource.
@@ -19,7 +33,9 @@ agent sessions working against the same production system — see
   a silently overwritten lock.
 - **An `EXPIRED` claim is never reported as free.** A passed deadline means
   the holder forgot to release — it is a prompt to ask them, not permission
-  to take over.
+  to take over. The holder itself may: a running session that claims its own
+  claim again, expired or not, takes it over in place with the new deadline
+  (journaled as `re-claimed own claim`), instead of being refused by itself.
 - **`status`** — read before you touch anything.
 - **HOLDER GONE.** If the claiming Claude session has exited (its pid no longer
   runs, or was reused, checked against `~/.claude/sessions/`), status and refusals
@@ -34,8 +50,7 @@ agent sessions working against the same production system — see
   A refused claim, renew or release (someone else holds it) is journaled
   too, so the holder can see who wanted the resource meanwhile.
   `journal <resource> --since 2h` (or `45m`, `HH:MM` UTC, ISO 8601) bounds it;
-  any other form is refused — before 10-08 it was compared as a string, so
-  `1h` returned every row and `3h` none.
+  any other form is refused.
 - **Fail-safe by design**: if the server is unreachable, callers get an
   error, never a false "free." Silence is never evidence of availability.
 
@@ -53,7 +68,7 @@ Not on PyPI yet. The git hooks and the push check run from a checkout, so
 install from one:
 
 ```bash
-git clone <this repo> ~/src/agent-ops-mcp
+git clone https://github.com/gunnarsolheim/agent-ops-mcp.git ~/src/agent-ops-mcp
 cd ~/src/agent-ops-mcp
 python3 -m venv .venv && .venv/bin/pip install -e .
 ```
@@ -121,7 +136,8 @@ UNKNOWN, or `ssh`'s 255 when the host is unreachable. List those per check
 with `unknown_exit_codes = [2, 255]` so they read `UNKNOWN`, not `FAIL`.
 
 `list_checks()` shows what is registered. On the CLI, `agent-ops check <name>`
-exits 0 / 2 / 3 for OK / FAIL / UNKNOWN (the Nagios convention).
+exits 0 / 2 / 3 for OK / FAIL / UNKNOWN (the Nagios convention). `--verdict` prints only that one
+word, for scripts and `/goal` conditions: `[ "$(agent-ops check web --verdict)" = OK ] && …`.
 
 ### Checks with one argument
 
@@ -192,8 +208,8 @@ as a Claude Code PreToolUse hook. A matching command is refused (exit 2) unless 
 caller holds a live claim on every resource it matches; anything else passes.
 
 ```toml
-[resources.tia-bench]
-description = "TIA Portal + PLCs: import, compile, download"
+[resources.plc-bench]
+description = "PLC toolchain: import, compile, download"
 guard = ['\b(?:powershell(?:\.exe)?|pwsh)\b[^|;&\n]*?(?<![\w-])(?:import|compile|download|set)[\w-]*\.ps1']
 
 [resources.field-net]
@@ -212,17 +228,13 @@ guard = ['(?<![\w-])ssh(?:\s+-\w+(?:\s+[^\s-]\S*)?)*\s+[\w-]*[@.][\w.@-]+\s+[^|;
   PUT in a heredoc, a write through `ssh` no pattern covers) passes, and a later `--dry-run`
   token anywhere in the command satisfies a `(?!…--dry-run)` lookahead. The claim is the rule;
   the guard reminds a session that forgot it. Let read-only forms pass explicitly: `--dry-run`,
-  a login POST, `sqlite3 -readonly` (2026-10-14/20 reviews), and `--help`/`-h` **only for a script
+  a login POST, `sqlite3 -readonly`, and `--help`/`-h` **only for a script
   that parses it** (argparse, click: check the script first). A script that reads `sys.argv` by hand
-  ignores flags it does not know, so `--help` runs it in full. Seen on WSL with an UNGUARDED script
-  (`seed_lastsync.py`, not in the registry, so no exemption was involved): `--help` reseeded the
-  a Windows repo's OneDrive baselines twice (docsrepo 2d3304c 10-06, 11c5f3d 10-26; both restored from git).
+  ignores flags it does not know, so `--help` runs it in full. Seen in practice: `--help` on a script that reads its arguments by hand ran the whole script and rewrote its data, twice.
   An exemption on such a script would have let the same write through. Exempt `--help` per script,
   never as a blanket rule. **PowerShell:** exempt only a script declared with
-  `[CmdletBinding(PositionalBinding=$false)]`, never a plain `param()` one. Tested on WSL by
-  winbox-5c (2026-11-03, dummy scripts, as reported): a plain `param()` script runs with its
-  defaults on `--help`, `-h` or `-?`, and `/?` binds positionally even with `[CmdletBinding()]`
-  (collection 481d8b5 applied the fix to two compile scripts).
+  `[CmdletBinding(PositionalBinding=$false)]`, never a plain `param()` one. Tested with dummy scripts: a plain `param()` script runs with its
+  defaults on `--help`, `-h` or `-?`, and `/?` binds positionally even with `[CmdletBinding()]`.
 - Match the **invocation** (interpreter, then script), not the bare script name, or
   `grep` of the script is refused. After `ssh`, require a host token (`user@host`, a
   dotted name or IP): prose like "ssh `uci set`" in a heredoc was refused live otherwise.
@@ -248,6 +260,10 @@ attributed. Register it as a check with `unknown_exit_codes = [3]` (see
 A commit is only refused for a session that is still running (it has a file in
 `~/.claude/sessions`), because that is someone you can ask. A commit from an
 ended session reads `ENDED` and exits 3: look at it, nobody can answer for it.
+The exception: an ended session's commit whose message says it must not ship
+("Not pushed: …", "do not push.", "don't push (…)") reads `ENDED, MARKED NOT TO PUSH`
+and exits 1. Its session can no longer consent, so the push needs the user's yes:
+`AGENT_OPS_ALLOW_PUSH='user agreed <HH:MM>' git push` (journaled).
 
 ### Git hooks (`githooks/`)
 
@@ -268,33 +284,7 @@ The installer:
   keeps yours as `<name>.local` and runs it first;
 - verifies the result: the venv imports `agent_ops`, and git resolves the hooks.
 
-**The hooks run a pinned release, not this checkout.** `install-hooks` bakes
-in `~/.local/share/agent-ops/current`, a symlink to `releases/<sha>/`, which is
-an exported commit. So neither a `git pull` here nor a half-edited script
-changes what other repos' hooks run.
-
-```bash
-agent-ops pin            # export HEAD, smoke-test it, switch `current` to it (atomic)
-agent-ops pin 1a6148d    # roll back: older releases stay on disk
-```
-
-`pin` refuses a commit that doesn't compile, can't import its own `agent_ops`,
-or has hooks that aren't valid bash. `current` then stays where it was. The
-release gets a venv of its own: this checkout's interpreter and dependencies,
-the release's `src/` first, no editable install, so `current/.venv/bin/agent-ops`,
-`current/.venv/bin/agent-ops-mcp` (point `.mcp.json` at it) and
-`current/.venv/bin/python -m agent_ops.cli` all run the release. Before
-2026-10-13 the release shared the checkout venv and its editable install
-never wins. Work on agent-ops itself happens here, and reaches the hooks only
-through `pin`. Before 2026-09-30, every clone's hooks ran this working tree
-directly (winbox review 2).
-
-`current` is per user, so **one `pin` moves the hooks of every clone on the
-machine**. `pin` says which: install-hooks records each clone it points at
-`current` (`~/.local/share/agent-ops/clones`), and `pin` prints the ones
-whose hooks still run it (a clone installed before this list existed shows
-up once `install-hooks` is re-run on it). The CLI journals every pin as
-`agent-ops-pin`.
+**The hooks run a pinned release, not this checkout**, so a `git pull` or a half-edited script here doesn't change what other repos' hooks run. See [Releases: `pin`](#releases-pin).
 
 **A crash never reads as a refusal.** Each check script ends its output with
 `agent-ops-verdict: OK|FAIL|ERROR|UNKNOWN`. The hooks refuse (pre-push) or warn
@@ -317,6 +307,8 @@ slow push. After that, commits are stamped and pushes are fast.
 
 - `prepare-commit-msg` stamps each commit made inside a Claude session with
   `Agent-Session: <sessionId> <name/pid>` (from `scripts/commit_trailer.py`).
+  The name/pid comes from the same session registry entry as the id (an `AGENT_OPS_OWNER` set in a
+  live session no longer replaces it; it names the stamp only when there is no registry entry).
   The push check reads this trailer before searching transcripts. It is exact,
   it survives a rebase or cherry-pick, also one run inside another session
   (including `pull --rebase --autostash`; a replayed commit keeps its stamp,
@@ -324,7 +316,8 @@ slow push. After that, commits are stamped and pushes are fast.
   shell command as the push.
 - `pre-push` runs the check on exactly the range being pushed. For a new
   branch, that is the commits no branch of the remote has. It refuses only on
-  exit 1: another session that is still running. UNKNOWN, ENDED, a git error
+  exit 1: another session that is still running, or an ended session's commit
+  marked not to push. UNKNOWN, ENDED, a git error
   or a missing install prints a warning and lets the push through. A missing
   install says `push NOT checked`, so a broken install doesn't look like
   protection.
@@ -334,23 +327,22 @@ slow push. After that, commits are stamped and pushes are fast.
   linked worktree, `<repo>` is still the main checkout's folder). **An override
   needs a reason:** `AGENT_OPS_ALLOW_PUSH='<who agreed, when>' git push` is
   logged as `OVERRIDE(<verdict>) [<reason>]`; a bare `=1`/`yes` is refused and
-  logged as `FAIL(override without a reason)`. Why (2026-10-08, 13 days of
+  logged as `FAIL(override without a reason)`. Why (13 days of
   use across 6 repos, 430 pushes): 21 refusals, 18 overridden, 12 of them
   within 40 s of the refusal — too fast for anyone to have been asked. The
   hook had become a notice. The reason makes the journal say what each push
   relied on; compare refusals, overrides and their reasons after a while.
   `git push --no-verify` skips the hook and leaves no trace.
-- **Consent instead of override** (2026-10-09). The clean path when a refusal names a running
+- **Consent instead of override.** The clean path when a refusal names a running
   peer: that session runs `agent-ops consent <sha>… [--note "done"]` on its own commits, and the
   next push reads `CONSENTED` (exit 0, journaled as `CONSENTED`, with a `consent` journal line
   saying who agreed and when, in their words). Only the stamped session can consent: the
   caller's Claude sessionId must equal the one in the commit's `Agent-Session:` trailer.
-  `--owner` and `AGENT_OPS_OWNER` never count (they let a pusher mint a peer's consent;
-  found and fixed 2026-10-09), outside a Claude session consent is refused, and an
+  `--owner` and `AGENT_OPS_OWNER` never count (they would let a pusher mint a peer's consent), outside a Claude session consent is refused, and an
   unstamped commit has nobody to vouch for it (the override with a reason stays for those). A consent is per full sha: a rebase or amend
   is a new commit and needs a new consent. Why: before this, a consented push and a reflex
-  override were the same `OVERRIDE` row, which is the one distinction the trial verdict needs.
-- **Consent v2** (2026-10-12, from a WSL review that counted 4 unconsented overrides of 16):
+  override were the same `OVERRIDE` row, and the journal could not tell them apart.
+- **Holds, and who to ask:**
   - `agent-ops hold <sha>… [--note "asking my user"]` is the opposite of a consent: the commit's own
     session says "wait". While that session runs, the push is refused (`FAIL(held)`) and
     `AGENT_OPS_ALLOW_PUSH` does not lift it (`FAIL(override of a hold)`); its `consent` or
@@ -359,25 +351,13 @@ slow push. After that, commits are stamped and pushes are fast.
   - The refusal says whose yes counts (only theirs; the git author is not consent, since every
     session commits as the same user; a peer's "wait" beats your own user's "push") and prints
     `Ask (SendMessage to): <names>`.
-  - Since 2026-11-03 it also offers the third way out (counted by `report` since 10-20): when every
+  - It also offers a third way out: when every
     commit before the first blocking one is yours or consented, `Or push only your own N commit(s), no
     need to ask: git push <remote> <sha>:<branch>`, with the remote and branch taken from the current
     branch's upstream. Otherwise `No own-commits-only push: <sha> (<tag>) comes before any commit of
     yours`. An ENDED or UNKNOWN commit blocks it too: `<sha>:<branch>` ships every commit before `<sha>`.
   - An override whose reason names none of those sessions is journaled with
     `{reason names none of: …}`; an override set when nothing needed it is pointed out.
-
-**This checkout runs its own hooks** (per-clone install, 2026-10-08): its commits
-are stamped and its pushes checked like any consumer's.
-
-**`agent-ops snag "<text>" [--repeat <n>]`** appends a dogfood snag to
-`docs/DOGFOOD.md` — and refuses one the log already holds (an entry sharing
-three or more distinctive words AND at least 40 % of the shorter side's; the
-count alone false-positived the same day on "every", "fixed", "none"),
-printing the matching entries. Name it a
-repeat (`--repeat 9`) and it is written with that marker: a repeat shows a fix
-did not land, a duplicate shows nothing. Born 2026-10-08 after a session logged
-snag 9 a second time and found out by grep.
 
 **The stamp is public if the repo is.** It goes wherever the commits go. Per
 clone, `git config agentops.trailer`:
@@ -393,6 +373,41 @@ keeps whatever `Agent-Session:` line its message already has, so it can carry
 another session's real id, and the push is then refused as that session's.
 (A plain `--no-verify` doesn't skip `prepare-commit-msg`, so it overwrites a
 fake stamp.)
+
+### A push of the repo is running
+
+A commit made while another push of the same repo runs moves the branch under that push. The push still
+sends the sha it read first. But a pre-push that re-reads the branch at its end sees it moved and refuses,
+and the pushing session has to find out why. `prepare-commit-msg` now warns, without blocking, when a
+`git push` of the repo (or its pre-push hook) is running. The warning names the session that started it
+(`by you (<name>)` when that is you, so a copied line still says who), or
+says "no Claude session" for a person or cron. It is journaled as `WARN commit during a running push`.
+`install-hooks` prints the same warning, because committing a `.githooks/` re-copy is the usual way this
+happens. It also swaps the hook files in atomically: bash reads a running script as it goes, so a hook
+rewritten in place mid-push could run half old and half new lines.
+
+Before committing into another session's checkout, ask first:
+`agent-ops push-running [repo]` exits 0 when no push is running, 1 when one is (and shows it), and 3 when
+it can't tell. Add `--wait 600` to wait for the push to end. That also replaces a `pgrep -f` wait loop,
+which can match its own shell. It reads `/proc`, so it works on Linux only. A process counts as a push
+when it is `git … push`, `git-push`, or a shell running a hook file named `pre-push`/`pre-push.local`, and
+its working directory is in the same repository (linked worktrees included). One push with its hook and
+subshells is reported once.
+
+### Orphan sweep: work nobody is looking after
+
+`scripts/orphan_sweep.py [root ...]` (default `~/src`) goes through every checkout and reports dirty files
+and unpushed commits that no *running* session made: an ended session's, or unattributed. It uses the two
+scripts below and above, so a running session's work in progress is counted but never called an orphan.
+`--fetch` refreshes "behind upstream" first. It journals one `sweep-<repo>` row per checkout with
+something to report and one `orphan-sweep` row per run, and sends no alert: `agent-ops session-start` shows
+the last run's finding for the repo a session starts in; each row ends with the repo's full path.
+For a scratch root pass `--db <scratch.db>`, so test rows stay out of the machine journal. Trees that are dirty on purpose go in
+`~/.config/agent-ops/sweep-ack` (one repo name per line). Run it nightly from cron; a pass over 31
+checkouts took under 4 minutes. A file changed only through the shell reads unattributed (see below); the sweep
+counts it as work in progress when a running session's shell command wrote it
+(the "(wrote)" hint: a redirect, `sed -i`, `cp`, a script given the path). A
+file a running session only read, or an ended session wrote, stays an orphan.
 
 ### Uncommitted files: who changed them?
 
@@ -459,7 +474,7 @@ and `git commit` in the *same* Bash call count too: Claude Code writes a call
 to the transcript only after it returns, so the hook reads the running call
 from its `bash -c … eval '…'` wrapper, a child of `$CLAUDE_PID`. That wrapper
 belongs to Claude Code and may change; if it isn't found, the running call
-is simply not seen (winbox review 3).
+is simply not seen.
 
 With `--staged`, a staged rename lists its deleted source as a file of its
 own, so a half-staged rename shows up. Strict mode is noisy wherever files
@@ -494,24 +509,16 @@ belong to an ended session, because the new conversation doesn't know them.
   back to UNKNOWN (warn and pass), not to a wrong OTHER. Test after upgrading.
 - **A crashed session** is recognised by its pid being dead, or reused with a
   different start time. If `/proc` can't be read, it counts as running.
-
-## Report: the trial's measures
-
-`agent-ops report [--since 30d|pin] [--until pin]` counts, from the journal alone, what the tool is doing:
-commits shipped by attribution (yours / other running / ended / unattributed / consented),
-push verdicts per repo, refusals that were *not* overridden, consented pushes, overrides with
-a reason and the seconds from refusal to override, lock claims and refusals per 100, near-misses
-(a claim within 10 minutes of another owner's release), forced releases, commit-hook warnings,
-check results per check, and checks re-run with another argument within 10 minutes. It writes
-nothing. The measures, their controls and what would show the tool isn't worth running are in
-`docs/PLAN-2026-10.md` §4; n is always shown, so a small number reads as a hypothesis.
-Refusals are counted per attempt (a retry by the same session within 5 minutes folds in), and
-each is shown as overridden, resolved by the owner's consent, or neither within an hour — the
-last kind is listed for a look by hand. `scripts/retro_baseline.py <repo>… --since --until`
-gives the pre-hook control from push reflogs and transcripts (September 2026: 65 % attributed,
-50 of 1 090 pushes shipped another session's commit). `--since pin` / `--until pin` cut at the latest
-`agent-ops pin`, so a hook change is measured before and after it. When the pinned release is behind
-this checkout's code, the report says so on its second line.
+- **Other systems than Linux** (untested there). Process checks read `/proc`.
+  Without it, `push-running` answers "can't tell" (exit 3) and the commit
+  hook's push warning stays quiet. Worse, every session reads as gone: a
+  running peer's commits count as an ended session's, so the push guard only
+  warns; claims show HOLDER GONE (a hint, never a release); and re-claiming
+  your own claim is refused like anyone else's.
+- **Test clones.** The hooks journal to your real DB wherever the clone is: a
+  scratch repo's commits and pushes show up in `agent-ops report` unless you
+  set `AGENT_OPS_DB` to a scratch file for that test. (`install-hooks` leaves
+  a clone under the temp dir off the clone list, but that is all.)
 
 ## Notes, session start, doctor
 
@@ -534,7 +541,7 @@ user or for a session deciding whom to ask:
 docsrepo-12               busy  up   7d  interactive  docsrepo  (10 transcripts: /clear)
     claims: field-net (until 09:30Z)
     unpushed commits: 1
-    sent → winbox-a9×5, notes-d8×1
+    sent → peer-a9×5, notes-d8×1
     from ← notes-d8×4
 ```
 
@@ -543,6 +550,77 @@ Name, busy/idle, uptime, repo; claims held; unpushed commits carrying the sessio
 session that is no longer running are flagged. It reads Claude Code's session registry
 and transcripts (see `sessions.py` for the transcript facts it relies on, including how a
 `/clear` is followed back), and is read-only.
+
+## Development and trial tooling
+
+agent-ops is run on itself: its hooks use a pinned release, problems go into a snag log, and a report checks whether running it is worth the friction. None of this is needed to use claims, checks or hooks.
+
+### Releases: `pin`
+
+`install-hooks` bakes
+in `~/.local/share/agent-ops/current`, a symlink to `releases/<sha>/`, which is
+an exported commit. So neither a `git pull` here nor a half-edited script
+changes what other repos' hooks run.
+
+```bash
+agent-ops pin            # export HEAD, smoke-test it, switch `current` to it (atomic)
+agent-ops pin 1a6148d --rollback   # roll back: older releases stay on disk
+agent-ops pin --from 31d2b25       # refuse unless `current` is still the release you read
+```
+
+`pin` refuses a commit that doesn't compile, can't import its own `agent_ops`,
+or has hooks that aren't valid bash. `current` then stays where it was.
+It also refuses to undo another pin (two sessions once undid each other's pin within a minute): the new commit must contain the pinned release,
+or you pass `--rollback`. A pin that lands while this one is building stops the
+switch, and `--from <sha>` refuses when `current` is no longer what you read.
+Each refusal names the last pin from the journal. Run from `current`
+(`~/.local/share/agent-ops/current/.venv/bin/agent-ops pin`), it resolves the ref in the
+agent-ops-mcp checkout: the recorded one, else `~/src/agent-ops-mcp`. A hook
+change that touches only comments is not a re-install: `pin` and `doctor` say
+"comments only", with no WARN. The
+release gets a venv of its own: this checkout's interpreter and dependencies,
+the release's `src/` first, no editable install, so `current/.venv/bin/agent-ops`,
+`current/.venv/bin/agent-ops-mcp` (point `.mcp.json` at it) and
+`current/.venv/bin/python -m agent_ops.cli` all run the release. Work on agent-ops itself happens here, and reaches the hooks only
+through `pin`.
+
+`current` is per user, so **one `pin` moves the hooks of every clone on the
+machine**. `pin` says which: install-hooks records each clone it points at
+`current` (`~/.local/share/agent-ops/clones`), and `pin` prints the ones
+whose hooks still run it (a clone installed before this list existed shows
+up once `install-hooks` is re-run on it). The CLI journals every pin as
+`agent-ops-pin`. A clone under the temp dir is not recorded (a scratch test clone), and a recorded
+folder that is gone is dropped at the next `install-hooks`; until then `doctor` mentions it on the
+"clones listed" line, without a WARN.
+
+### This checkout
+
+**This checkout runs its own hooks**: its commits
+are stamped and its pushes checked like any consumer's.
+
+### Snag log
+
+**`agent-ops snag "<text>" [--repeat <n>]`** appends a snag (a problem noticed while using the tool) to a log, `docs/SNAGS.md` of this checkout by default (created on first use; `--file` names another). It refuses an entry the log already holds (one sharing three or more distinctive words and at least 40 % of the shorter entry's), and prints the matching entries. Name it a repeat (`--repeat 9`) and it is written with that marker: a repeat shows a fix did not land, a duplicate shows nothing.
+
+### Report: is it worth running?
+
+`agent-ops report [--since 30d|pin] [--until pin]` counts, from the journal alone, what the tool is doing:
+commits shipped by attribution (yours / other running / ended / unattributed / consented),
+push verdicts per repo, refusals that were *not* overridden, consented pushes, overrides with
+a reason and the seconds from refusal to override, lock claims and refusals per 100, near-misses
+(a claim within 10 minutes of another owner's release), forced releases, commit-hook warnings,
+check results per check, and checks re-run with another argument within 10 minutes. It writes
+nothing. A claim about the tool goes into this README only with such a number, its window and
+its n; n is always shown, so a small number reads as a hypothesis. The tool isn't worth running if,
+for three months, no push of a running peer's work is stopped and overridden pushes cause no harm,
+claims stay under 2 refusals per 100 with no near-misses, and the commit hook finds no swept-in edits.
+Refusals are counted per attempt (a retry by the same session within 5 minutes folds in), and
+each is shown as overridden, resolved by the owner's consent, or neither within an hour — the
+last kind is listed for a look by hand. `scripts/retro_baseline.py <repo>… --since --until`
+gives the pre-hook control from push reflogs and transcripts (on one machine over a month: 65 % of pushes attributed,
+50 of 1 090 pushes shipped another session's commit). `--since pin` / `--until pin` cut at the latest
+`agent-ops pin`, so a hook change is measured before and after it. When the pinned release is behind
+this checkout's code, the report says so on its second line.
 
 ## Use as a CLI
 
@@ -555,7 +633,7 @@ agent-ops check web
 agent-ops resources
 agent-ops consent 1a2b3c4 --note "finished, push it"   # your own commit; the peer's push then reads CONSENTED
 agent-ops hold 1a2b3c4 --note "asking my user"        # your own commit: refuse pushes of it until you consent
-agent-ops note --for agent-ops-mcp "review items in DOGFOOD"
+agent-ops note --for my-repo "review the open snags"
 agent-ops session-start
 agent-ops sessions --hours 48
 agent-ops doctor
