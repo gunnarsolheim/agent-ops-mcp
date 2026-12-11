@@ -83,7 +83,7 @@ def test_chain_keeps_the_foreign_hook_and_runs_it_first(clone, env):
     (hooks / "pre-push").write_text("#!/bin/sh\necho 'local hook says no' >&2\nexit 1\n")
     (hooks / "pre-push").chmod(0o755)
     out = install_hooks(clone, chain=True)
-    assert (hooks / "pre-push.local").exists() and any("pre-push.local" in l for l in out)
+    assert (hooks / "pre-push.local").exists() and any("pre-push.local" in line for line in out)
     (clone / "b").write_text("b")
     git(clone, "add", "b", env=env)
     git(clone, "commit", "-q", "-m", "b", env=env)
@@ -104,7 +104,7 @@ def test_tracked_sets_hooks_path_and_trailer_is_configured(clone, env):
     assert git(clone, "config", "--get", "core.hooksPath", env=env).stdout.strip() == ".githooks"
     assert (clone / ".githooks" / "pre-push").exists()
     assert git(clone, "config", "--get", "agentops.trailer", env=env).stdout.strip() == "id"
-    # A tracked hook is shared by every clone: the $HOME default, never this machine's path (WSL review 12-07)
+    # A tracked hook is shared by every clone: the $HOME default, never this machine's path
     for name in ("pre-push", "prepare-commit-msg"):
         body = (clone / ".githooks" / name).read_text()
         assert "AO=${AGENT_OPS_HOME:-$HOME/.local/share/agent-ops/current}" in body
@@ -113,7 +113,7 @@ def test_tracked_sets_hooks_path_and_trailer_is_configured(clone, env):
 
 def test_tracked_with_a_home_path_says_the_shared_hooks_keep_the_default(clone, env):
     out = install_hooks(clone, tracked=True)          # the wrapper passes home= this checkout
-    assert any("--tracked hooks keep the $HOME default" in l for l in out)
+    assert any("--tracked hooks keep the $HOME default" in line for line in out)
 
 
 def test_an_install_without_a_venv_is_refused(clone, tmp_path):
@@ -130,7 +130,7 @@ def test_the_cli_reports_a_refusal(clone, env):
     assert p.returncode == 1 and "REFUSING" in p.stderr and "--chain" in p.stderr, p.stderr
 
 
-# --- pinned releases (winbox review 2, 2026-09-30) -----------------------------------------
+# --- pinned releases -----------------------------------------------------------------------
 
 @pytest.fixture
 def src(tmp_path, env):
@@ -173,8 +173,65 @@ def test_pin_rolls_back_to_an_older_commit(src, env):
     git(src, "commit", "-qam", "v2", env=env)
     out = pin(root=src)
     assert os.readlink(inst.current()) != v1 and "was" in out[0]
-    pin("HEAD~1", root=src)
+    with pytest.raises(inst.PinRaceError, match="does not contain it"):   # pin race guard
+        pin("HEAD~1", root=src)
+    pin("HEAD~1", root=src, rollback=True)
     assert os.readlink(inst.current()) == v1
+
+
+def test_a_pin_that_would_undo_a_newer_pin_is_refused_and_current_stays(src, env):
+    """B pinned an older tested commit a minute after A pinned a newer one."""
+    pin(root=src)
+    (src / "README.md").write_text("v2\n")
+    git(src, "commit", "-qam", "v2", env=env)
+    pin(root=src)                                          # A: forward, contains v1 → allowed
+    newer = os.readlink(inst.current())
+    with pytest.raises(inst.PinRaceError, match="1 commit\\(s\\) of the pinned release would be dropped"):
+        pin("HEAD~1", root=src)                            # B: older
+    assert os.readlink(inst.current()) == newer
+
+
+def test_a_sideways_pin_is_refused_without_rollback(src, env):
+    pin(root=src)
+    git(src, "checkout", "-qb", "side", env=env)
+    (src / "README.md").write_text("side\n")
+    git(src, "commit", "-qam", "side", env=env)
+    side = git(src, "rev-parse", "HEAD", env=env).stdout.strip()
+    git(src, "checkout", "-q", "main", env=env)
+    (src / "README.md").write_text("main2\n")
+    git(src, "commit", "-qam", "main2", env=env)
+    pin(root=src)
+    with pytest.raises(inst.PinRaceError):
+        pin(side, root=src)
+
+
+def test_from_refuses_when_current_is_not_what_the_caller_read(src, env):
+    pin(root=src)
+    seen = os.readlink(inst.current()).rsplit("/", 1)[1]
+    (src / "README.md").write_text("v2\n")
+    git(src, "commit", "-qam", "v2", env=env)
+    with pytest.raises(inst.PinRaceError, match="someone pinned since you read it"):
+        pin(root=src, expect="0000000")
+    assert "pinned" in pin(root=src, expect=seen[:7])[0]
+
+
+def test_a_pin_landing_while_this_one_builds_stops_the_switch(src, env, monkeypatch):
+    pin(root=src)
+    (src / "README.md").write_text("v2\n")
+    git(src, "commit", "-qam", "v2", env=env)
+    real_smoke = inst._smoke
+
+    def other_session_pins_meanwhile(rel):
+        real_smoke(rel)
+        cur = inst.current()
+        tmp = cur.with_name(".other")
+        tmp.symlink_to(rel.with_name("elsewhere"))
+        os.replace(tmp, cur)
+
+    monkeypatch.setattr(inst, "_smoke", other_session_pins_meanwhile)
+    with pytest.raises(inst.PinRaceError, match="while this pin was building"):
+        pin(root=src)
+    assert os.readlink(inst.current()).endswith("elsewhere")
 
 
 def test_the_default_install_bakes_the_pinned_current(clone, src, env, monkeypatch):
@@ -182,11 +239,11 @@ def test_the_default_install_bakes_the_pinned_current(clone, src, env, monkeypat
     out = inst.install_hooks(clone)
     text = (clone / ".git" / "hooks" / "pre-push").read_text()
     assert f"AO=${{AGENT_OPS_HOME:-{inst.current()}}}" in text, text[:400]
-    assert any("move it with `agent-ops pin" in l for l in out), out
+    assert any("move it with `agent-ops pin" in line for line in out), out
 
 
 def test_pin_names_the_clones_it_moves_and_journals_it(clone, src, env, monkeypatch, tmp_path):
-    """winbox review 3: `current` is shared by every clone on the machine; a pin must say so."""
+    """`current` is shared by every clone on the machine; a pin must say so."""
     monkeypatch.setattr(inst, "checkout_root", lambda: src)
     inst.install_hooks(clone)
     out = pin(root=src)
@@ -203,7 +260,7 @@ def test_pin_names_the_clones_it_moves_and_journals_it(clone, src, env, monkeypa
     assert "pinned" in j.stdout and "clone(s)" in j.stdout, j.stdout + j.stderr
 
 
-# ── release lag and doctor (2026-10-12: a WSL box ran a release 15 commits behind for 12 days) ──
+# ── release lag and doctor (a machine once ran a release 15 commits behind for 12 days) ──
 
 def _repo_with_commits(tmp_path, env):
     r = tmp_path / "ao"
@@ -228,7 +285,7 @@ def test_release_lag_counts_code_commits_only(tmp_path, env, monkeypatch):
     (r / "docs.md").write_text("d")
     git(r, "add", ".", env=env)
     git(r, "commit", "-q", "-m", "docs only", env=env)
-    assert inst.release_lag(r) is None, "a DOGFOOD/docs commit doesn't make the pin stale"
+    assert inst.release_lag(r) is None, "a docs-only commit doesn't make the pin stale"
     (r / "src" / "a.py").write_text("x = 2\n")
     git(r, "commit", "-qam", "code 2", env=env)
     assert "1 code commit(s)" in inst.release_lag(r)
@@ -245,13 +302,13 @@ def test_doctor_warns_about_a_clone_on_current_missing_from_the_list(tmp_path, e
     (c / ".git" / "hooks" / "pre-push").write_text(f"# agent-ops-hook\nAO=${{AGENT_OPS_HOME:-{live / 'current'}}}\n")
     monkeypatch.setenv("AGENT_OPS_SCAN_ROOTS", str(roots))
     out = inst.doctor(root=tmp_path)
-    assert any(l.startswith("WARN") and "collection" in l and "not in" in l for l in out), out
+    assert any(line.startswith("WARN") and "collection" in line and "not in" in line for line in out), out
     (live / "clones").write_text(f"{c}\n")
-    assert not any("collection" in l and l.startswith("WARN") for l in inst.doctor(root=tmp_path))
+    assert not any("collection" in line and line.startswith("WARN") for line in inst.doctor(root=tmp_path))
 
 
 def test_release_lag_from_an_exported_release_uses_the_recorded_clone(tmp_path, env, monkeypatch):
-    """2026-10-13: doctor run through `current` (an export: githooks/ + scripts/, no .git) said the pin was
+    """Doctor run through `current` (an export: githooks/ + scripts/, no .git) said the pin was
     "not in this checkout's history". From a release it must compare with the recorded clone instead."""
     r, sha = _repo_with_commits(tmp_path, env)
     live = tmp_path / "live"
@@ -272,11 +329,11 @@ def test_release_lag_from_an_exported_release_uses_the_recorded_clone(tmp_path, 
     clone.symlink_to(r)
     (live / "clones").write_text(f"{clone}\n")
     assert inst.release_lag() is None
-    assert not any(l.startswith("WARN pinned") for l in inst.doctor())
+    assert not any(line.startswith("WARN pinned") for line in inst.doctor())
 
 
 def test_a_release_venv_runs_the_release_without_pythonpath(src, env):
-    """2026-10-13: current/.venv was a symlink to the checkout venv, whose editable .pth won without
+    """current/.venv used to be a symlink to the checkout venv, whose editable .pth won without
     PYTHONPATH, so `current/.venv/bin/agent-ops` and an .mcp.json launching agent-ops-mcp ran the checkout."""
     pin(root=src)
     cur = Path(os.path.realpath(inst.current()))
@@ -296,7 +353,7 @@ def test_a_release_venv_runs_the_release_without_pythonpath(src, env):
     assert not (cur / ".venv").is_symlink() and (cur / ".venv/bin/agent-ops").exists()
 
 
-# ── hook bodies vs the release (2026-10-19: 4 clones ran a pre-v2 pre-push while doctor said "running current") ──
+# ── hook bodies vs the release (4 clones once ran a pre-v2 pre-push while doctor said "running current") ──
 
 def test_hook_body_differs_ignores_the_baked_ao_line():
     rel = "#!/bin/bash\n# agent-ops-hook\nAO=${AGENT_OPS_HOME:-$HOME/.local/share/agent-ops/current}   # a pinned release\necho x\n"
@@ -323,13 +380,13 @@ def test_doctor_warns_when_an_installed_hook_body_is_not_the_releases(tmp_path, 
     (c / ".git" / "hooks" / "prepare-commit-msg").write_text(baked)                    # current body
     (live / "clones").write_text(f"{c}\n")
     out = inst.doctor(root=tmp_path)
-    warn = [l for l in out if l.startswith("WARN hooks:")]
-    assert len(warn) == 1 and str(c) in warn[0] and "pre-push differs from the release (1 lines)" in warn[0] \
+    warn = [line for line in out if line.startswith("WARN hooks:")]
+    assert len(warn) == 1 and str(c) in warn[0] and "pre-push differs from the release (1 code lines)" in warn[0] \
         and f"install-hooks {c}" in warn[0], out
     assert "hook bodies equal to the release: 0 of 1 listed clone(s)" in out, out
     (c / ".git" / "hooks" / "pre-push").write_text(baked)
     out = inst.doctor(root=tmp_path)
-    assert not any(l.startswith("WARN hooks:") for l in out), out
+    assert not any(line.startswith("WARN hooks:") for line in out), out
     assert f"hooks: {c}: pre-push = release, prepare-commit-msg = release" in out, out
     assert "hook bodies equal to the release: 1 of 1 listed clone(s)" in out, out
 
@@ -342,8 +399,89 @@ def test_pin_says_when_hook_bodies_changed_between_releases(clone, src, env, mon
     out = pin(root=src)
     assert "hook bodies unchanged" in out, out
     hook = src / "githooks" / "pre-push"
-    hook.write_text(hook.read_text() + "\n# v3 line\n")
+    hook.write_text(hook.read_text() + "\ntrue  # v3 code line\n")   # a code change (comments alone: see below)
     git(src, "commit", "-qam", "hook change", env=env)
     out = pin(root=src)
-    line = [l for l in out if l.startswith("hook bodies changed")]
+    line = [msg for msg in out if msg.startswith("hook bodies changed")]
     assert line and "(pre-push)" in line[0] and str(clone.resolve()) in line[0], out
+
+
+def test_cli_pin_refusal_names_the_last_pin(src, env, monkeypatch, tmp_path):
+    db = tmp_path / "pin.db"
+    def run(*a):
+        return subprocess.run([str(ROOT / ".venv/bin/python"), "-m", "agent_ops.cli", "--db", str(db),
+                               "--owner", "sess-a", "pin", *a], cwd=src,
+                              env=dict(env, PYTHONPATH=str(src / "src")), capture_output=True, text=True)
+    assert run().returncode == 0
+    (src / "README.md").write_text("v2\n")
+    git(src, "commit", "-qam", "v2", env=env)
+    assert run().returncode == 0
+    p = run("HEAD~1")
+    assert p.returncode == 1 and "REFUSING:" in p.stderr and "last pin:" in p.stderr and "sess-a" in p.stderr, p.stderr
+    assert run("HEAD~1", "--rollback").returncode == 0
+
+
+
+def test_doctor_and_pin_treat_a_comment_only_hook_change_as_harmless(clone, src, env, monkeypatch):
+    """A commit that only renamed things in comments turned doctor all-WARN and pin asked for re-installs."""
+    monkeypatch.setattr(inst, "checkout_root", lambda: src)
+    inst.install_hooks(clone)
+    pin(root=src)
+    for name in ("pre-push", "prepare-commit-msg"):
+        h = src / "githooks" / name
+        h.write_text(h.read_text().replace("\n# ", "\n# (reworded) ", 1))
+    git(src, "commit", "-qam", "comments only", env=env)
+    out = pin(root=src)
+    assert any(line.startswith("hook comments changed only") for line in out), out
+    lines = inst.doctor(root=src)
+    assert not any(line.startswith("WARN hooks") for line in lines), lines
+    assert any("except comments" in line for line in lines) and any("differ in comments only" in line for line in lines), lines
+    h = src / "githooks" / "pre-push"
+    h.write_text(h.read_text() + "\ntrue  # a code line\n")
+    git(src, "commit", "-qam", "code", env=env)
+    assert any(line.startswith("hook bodies changed (pre-push)") for line in pin(root=src))
+    assert any(line.startswith("WARN hooks") and "code lines" in line for line in inst.doctor(root=src))
+
+
+def test_pin_run_from_a_release_finds_the_checkout_under_the_scan_roots(src, env, monkeypatch, tmp_path):
+    """A common habit is current/.venv/bin/agent-ops pin, which refused."""
+    pin(root=src)
+    roots = tmp_path / "roots"
+    roots.mkdir()
+    (roots / "agent-ops-mcp").symlink_to(src)
+    monkeypatch.setenv("AGENT_OPS_SCAN_ROOTS", str(roots))
+
+    def from_a_release():
+        raise InstallError("x is an exported release, not a git checkout")
+
+    monkeypatch.setattr(inst, "checkout_root", from_a_release)
+    (src / "README.md").write_text("v2\n")
+    git(src, "commit", "-qam", "v2", env=env)
+    out = pin()
+    assert "ref resolved in the checkout" in out[0], out
+
+
+# ── a deleted scratch clone stayed on the list and doctor WARNed ──
+def test_doctor_notes_a_listed_clone_whose_folder_is_gone_without_warn(tmp_path, env, monkeypatch):
+    live = tmp_path / "live"
+    live.mkdir()
+    monkeypatch.setenv("AGENT_OPS_LIVE", str(live))
+    monkeypatch.setenv("AGENT_OPS_SCAN_ROOTS", str(tmp_path / "none"))
+    (live / "clones").write_text(f"{tmp_path / 'deleted-scratch'}\n")
+    out = inst.doctor(root=tmp_path)
+    assert not any(line.startswith("WARN") and "deleted-scratch" in line for line in out), out
+    assert any(line.startswith("clones listed 0") and "folder is gone" in line and "deleted-scratch" in line for line in out), out
+
+
+def test_remember_drops_gone_folders_and_skips_scratch_clones(tmp_path, monkeypatch):
+    live = tmp_path / "live"
+    live.mkdir()
+    monkeypatch.setenv("AGENT_OPS_LIVE", str(live))
+    real = tmp_path / "real"
+    real.mkdir()
+    (live / "clones").write_text(f"{tmp_path / 'gone'}\n")
+    assert inst._remember_clone(real) is True                 # live root under tmp too: a test, recorded
+    assert (live / "clones").read_text() == f"{real}\n", "the gone folder is dropped on the way"
+    monkeypatch.setenv("AGENT_OPS_LIVE", str(Path.home() / ".no-such-live-root-for-test"))
+    monkeypatch.setattr(inst.tempfile, "gettempdir", lambda: str(tmp_path))
+    assert inst._is_scratch(real) and inst._remember_clone(real) is False

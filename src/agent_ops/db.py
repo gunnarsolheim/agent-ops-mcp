@@ -1,7 +1,8 @@
-"""Storage: one SQLite file, five tables (locks, journal, consents, holds, notes). See docs/AGENT-OPS-MCP-PLAN.md §4.1
-(in the botrepo repo — the design rationale lives with the dogfood target)
-for why this shape and why it deliberately does NOT reuse lock.sh's
-filename-per-resource approach.
+"""Storage: one SQLite file, five tables (locks, journal, consents, holds, notes).
+
+One database rather than one lock file per resource: a single file gives
+atomic check-and-insert (BEGIN IMMEDIATE), a shared journal, and one place
+to look for every claim.
 """
 from __future__ import annotations
 
@@ -30,7 +31,7 @@ CREATE TABLE IF NOT EXISTS journal (
 );
 
 -- A commit's own session saying "yes, push it": read by the push check, so a
--- consented push reads CONSENTED instead of needing an override (2026-10-09).
+-- consented push reads CONSENTED instead of needing an override.
 CREATE TABLE IF NOT EXISTS consents (
     sha      TEXT PRIMARY KEY,
     owner    TEXT NOT NULL,
@@ -39,8 +40,8 @@ CREATE TABLE IF NOT EXISTS consents (
     note     TEXT NOT NULL DEFAULT ''
 );
 
--- The opposite of a consent: a commit's own session saying "wait, don't push this yet" (2026-10-12, WSL
--- review: winbox-a9 pushed over a peer's "wait, I'm asking my user"). The push check refuses while
+-- The opposite of a consent: a commit's own session saying "wait, don't push this yet" (a
+-- session once pushed over a peer's "wait, I'm asking my user"). The push check refuses while
 -- the holding session runs, and an override can't lift it; `consent` or `hold --release` does.
 CREATE TABLE IF NOT EXISTS holds (
     sha      TEXT PRIMARY KEY,
@@ -51,8 +52,8 @@ CREATE TABLE IF NOT EXISTS holds (
     note     TEXT NOT NULL DEFAULT ''
 );
 
--- A note left for whichever session next works in a repo (2026-10-12: a review had to reach the
--- agent-ops work while no session for it was running). Shown by `agent-ops session-start`.
+-- A note left for whichever session next works in a repo (a message once had to reach
+-- the work in a repo while no session for it was running). Shown by `agent-ops session-start`.
 CREATE TABLE IF NOT EXISTS notes (
     id       INTEGER PRIMARY KEY AUTOINCREMENT,
     repo     TEXT NOT NULL,
@@ -121,8 +122,8 @@ def connect(path: str | Path) -> sqlite3.Connection:
 def immediate_transaction(conn: sqlite3.Connection):
     """BEGIN IMMEDIATE: takes the write lock up front, so two callers racing
     to insert the same PRIMARY KEY fail cleanly with IntegrityError rather
-    than both believing they hold it (the 2026-09-18 check-then-write race
-    lock.sh fixed with `set -C`)."""
+    than both believing they hold it (a check-then-write race between two
+    sessions did exactly that)."""
     conn.execute("BEGIN IMMEDIATE")
     try:
         yield conn

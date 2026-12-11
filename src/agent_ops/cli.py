@@ -15,13 +15,14 @@ this tool doesn't need to relearn a command shape:
     agent-ops sessions [--hours 24] [--json]                running Claude sessions: repo, busy/idle, claims, unpushed, messages
     agent-ops claim-guard                                   PreToolUse hook: refuse a guarded Bash write without your claim
     agent-ops doctor                                        DB, pinned release vs checkout, clones not on the list
-    agent-ops report [--since 30d|pin] [--until pin]        the trial's measures, from the journal
+    agent-ops report [--since 30d|pin] [--until pin]        usage measures, from the journal
     agent-ops check <name> [arg]  exit 0 OK, 2 FAIL, 3 UNKNOWN (Nagios convention); 64 = usage error
     agent-ops checks              list the registry
     agent-ops resources           list the registered resource names
     agent-ops install-hooks <repo> [--tracked] [--chain] [--trailer full|id|off]
     agent-ops pin [ref]                         (the release the hooks run; default HEAD)
                                   push guard + session stamp into one clone
+    agent-ops push-running [repo] [--wait S]    is a git push of that repo running? exit 0 none, 1 yes, 3 can't tell
 """
 from __future__ import annotations
 
@@ -48,7 +49,7 @@ def _fmt_row(row: LockRow) -> str:
     return f"  {row.resource:<20} HELD     owner={row.owner} until={row.until} ({mins:.0f}m left) why={row.why}"
 
 
-EX_USAGE = 64  # BSD sysexits. argparse's default 2 is this CLI's FAIL (WSL test 2026-09-30)
+EX_USAGE = 64  # BSD sysexits. argparse's default 2 would collide with this CLI's FAIL exit code
 
 
 class _Parser(argparse.ArgumentParser):
@@ -70,8 +71,35 @@ def _repo_name(path: str) -> str | None:
     return c.rstrip("/").rsplit("/", 1)[-1].removesuffix(".git") or None
 
 
+def _sweep_lines(ops: AgentOps, repo: str | None) -> list[str]:
+    """The last orphan sweep's row for this repo (scripts/orphan_sweep.py), when it found
+    orphans. Only a row from the latest run counts (after the previous run's summary row and at most 15 min
+    before its own): a repo cleaned up since then has no row in a later run, so an old finding never lingers."""
+    import re as _re
+    from datetime import datetime, timedelta
+    if not repo:
+        return []
+    try:
+        runs = ops.journal("orphan-sweep", since="3d")
+        if not runs:
+            return []
+        last = datetime.fromisoformat(runs[-1]["at"])
+        start = last - timedelta(minutes=15)
+        if len(runs) > 1:                                   # never a row from before the previous run ended
+            start = max(start, datetime.fromisoformat(runs[-2]["at"]))
+        name = "sweep-" + _re.sub(r"[^A-Za-z0-9_-]", "_", repo)[:58]
+        rows = [r for r in ops.journal(name, since=start.isoformat())
+                if start < datetime.fromisoformat(r["at"]) <= last]
+    except Exception:  # noqa: BLE001 — a start hook must never fail the session
+        return []
+    if rows and rows[-1]["note"].startswith("ORPHANS"):
+        return [f"orphan sweep {rows[-1]['at'][:16]}Z: {rows[-1]['note']}"
+                "  — check them before you commit or push (scripts/dirty_by_session.py shows each file)"]
+    return []
+
+
 def _session_start(ops: AgentOps) -> list[str]:
-    """For a SessionStart hook (PLAN §2.4): open notes for this repo, claims that are GONE or EXPIRED,
+    """For a SessionStart hook: open notes for this repo, claims that are GONE or EXPIRED,
     and, in the agent-ops checkout, a pinned release behind HEAD. Nothing open → no output, so the
     hook costs nothing in context on a quiet day."""
     out = []
@@ -82,6 +110,7 @@ def _session_start(ops: AgentOps) -> list[str]:
     for row in ops.status(None):
         if holder_state(row.owner) == "gone" or row.expired:
             out.append(_fmt_row(row).strip())
+    out.extend(_sweep_lines(ops, repo))
     try:
         from pathlib import Path
         from .install import checkout_or_recorded_clone, release_lag
@@ -93,13 +122,13 @@ def _session_start(ops: AgentOps) -> list[str]:
                 out.append(lag)
     except Exception:  # noqa: BLE001 — a start hook must never fail the session
         pass
-    return (["agent-ops:"] + ["  " + l for l in out]) if out else []
+    return (["agent-ops:"] + ["  " + line for line in out]) if out else []
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = _Parser(prog="agent-ops")
     parser.add_argument("--db", default=None, help="DB file (default: $AGENT_OPS_DB, else $XDG_STATE_HOME/agent-ops/agent-ops.db)")
-    parser.add_argument("--owner", default=None, help="defaults to AGENT_OPS_OWNER / CLAUDE_SESSION_NAME / the Claude session name + pid (e.g. notes-b2/130939) / the socket pid / $USER (same as the MCP server)")
+    parser.add_argument("--owner", default=None, help="defaults to AGENT_OPS_OWNER / CLAUDE_SESSION_NAME / the Claude session name + pid (e.g. session-b2/130939) / the socket pid / $USER (same as the MCP server)")
     sub = parser.add_subparsers(dest="cmd", required=True, parser_class=_Parser)
 
     p_status = sub.add_parser("status")
@@ -123,10 +152,11 @@ def main(argv: list[str] | None = None) -> int:
     p_log.add_argument("resource")
     p_log.add_argument("note", nargs="+")
 
-    p_snag = sub.add_parser("snag", help="append a DOGFOOD snag; refuses one the log already holds unless --repeat <n>")
+    p_snag = sub.add_parser("snag", help="append a snag (a problem noted while using the tool) to a log file; "
+                                           "refuses one the log already holds unless --repeat <n>")
     p_snag.add_argument("text", nargs="+")
     p_snag.add_argument("--repeat", default=None, help="snag number or date this repeats (written into the entry)")
-    p_snag.add_argument("--file", default=None, help="log file (default: docs/DOGFOOD.md of this checkout)")
+    p_snag.add_argument("--file", default=None, help="log file (default: docs/SNAGS.md of this checkout)")
 
     p_journal = sub.add_parser("journal")
     p_journal.add_argument("resource")
@@ -157,19 +187,30 @@ def main(argv: list[str] | None = None) -> int:
     p_sessions.add_argument("--json", action="store_true", help="machine-readable (for a dashboard card)")
     sub.add_parser("claim-guard", help="Claude Code PreToolUse hook (stdin JSON): refuse a guarded Bash write without your claim")
 
-    p_report = sub.add_parser("report", help="counts the trial's measures from the journal (M1–M8 in docs/PLAN-2026-10.md)")
+    p_report = sub.add_parser("report", help="counts usage measures (claims, refusals, pushes) from the journal")
     p_report.add_argument("--since", default="30d", help="45m, 2h, 30d, HH:MM (UTC), ISO 8601, or pin (the latest pin); default 30d")
     p_report.add_argument("--until", default=None, help="same forms; `pin` = rows before the latest pin")
 
     p_check = sub.add_parser("check")
     p_check.add_argument("name")
     p_check.add_argument("arg", nargs="?", help="only for checks whose registry entry allows one")
+    p_check.add_argument("--verdict", action="store_true",
+                         help="print only OK, FAIL or UNKNOWN (one word), for scripts and /goal conditions; same exit codes")
 
     sub.add_parser("checks")
     sub.add_parser("resources")
 
     p_pin = sub.add_parser("pin", help="export a commit as the release the hooks run (smoke-tested, atomic switch)")
     p_pin.add_argument("ref", nargs="?", default="HEAD")
+    p_pin.add_argument("--from", dest="expect", metavar="SHA",
+                       help="refuse unless `current` is this release (the one you last read)")
+    p_pin.add_argument("--rollback", action="store_true",
+                       help="allow a commit that does not contain the pinned release (roll back, or sideways)")
+    p_pr = sub.add_parser("push-running", help="is a git push (or its pre-push) of this repo running now? "
+                                               "Check before committing into another session's checkout")
+    p_pr.add_argument("repo", nargs="?", default=".")
+    p_pr.add_argument("--wait", type=float, default=0, metavar="S",
+                      help="wait up to S seconds for it to end (instead of a pgrep loop, which can match itself)")
     p_install = sub.add_parser("install-hooks", help="install pre-push + prepare-commit-msg into one clone")
     p_install.add_argument("repo", nargs="?", default=".")
     p_install.add_argument("--tracked", action="store_true",
@@ -184,11 +225,18 @@ def main(argv: list[str] | None = None) -> int:
         from .guard import run
         return run()
     if args.cmd == "pin":
-        from .install import InstallError, pin
+        from .install import InstallError, PinRaceError, pin
         try:
-            lines = pin(args.ref)
+            lines = pin(args.ref, expect=args.expect, rollback=args.rollback)
         except InstallError as exc:
             print(f"REFUSING: {exc}", file=sys.stderr)
+            if isinstance(exc, PinRaceError):
+                try:
+                    last = AgentOps(args.db).journal("agent-ops-pin")[-1:]
+                    for r in last:
+                        print(f"  last pin: {r['at'][:19]}Z {r['owner']}: {r['note'][:160]}", file=sys.stderr)
+                except Exception:  # noqa: BLE001 — context only
+                    pass
             return 1
         for line in lines:
             print(line)
@@ -202,7 +250,22 @@ def main(argv: list[str] | None = None) -> int:
         lines = doctor()
         for line in lines:
             print(line)
-        return 1 if any(l.startswith("WARN") for l in lines) else 0
+        return 1 if any(line.startswith("WARN") for line in lines) else 0
+    if args.cmd == "push-running":
+        from .pushes import describe, running_pushes, until_done, wait_hint
+        rows = until_done(args.repo, args.wait) if args.wait > 0 else running_pushes(args.repo)
+        if rows is None:
+            print("UNKNOWN: cannot read processes here (no /proc) or not a git repo")
+            return 3
+        if not rows:
+            print("none: no push of this repo is running")
+            return 0
+        import os
+        me = os.environ.get("CLAUDE_CODE_SESSION_ID")
+        for r in rows:
+            print("PUSH RUNNING: " + describe(r, me))
+        print(wait_hint())
+        return 1
     if args.cmd == "install-hooks":
         from .install import InstallError, install_hooks
         try:
@@ -239,7 +302,7 @@ def main(argv: list[str] | None = None) -> int:
         elif args.cmd == "snag":
             from pathlib import Path as _P
             from .snag import snag as _snag
-            path = _P(args.file) if args.file else _P(__file__).resolve().parents[2] / "docs/DOGFOOD.md"
+            path = _P(args.file) if args.file else _P(__file__).resolve().parents[2] / "docs/SNAGS.md"
             try:
                 print(_snag(" ".join(args.text), path, owner, repeat=args.repeat))
             except LookupError as exc:
@@ -285,9 +348,12 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"  {entry['at']}  {entry['owner']:<20} {entry['note']}")
         elif args.cmd == "check":
             res = ops.check(args.name, owner, args.arg)
-            print(res.summary())
-            if res.output:
-                print(res.output)
+            if args.verdict:
+                print(res.state if res.state in ("OK", "FAIL") else "UNKNOWN")
+            else:
+                print(res.summary())
+                if res.output:
+                    print(res.output)
             return {"OK": 0, "FAIL": 2}.get(res.state, 3)
         elif args.cmd == "checks":
             specs = ops.list_checks()

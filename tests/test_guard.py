@@ -1,6 +1,6 @@
-"""Claim guard: a PreToolUse hook refusing guarded Bash writes without the caller's claim (2026-10-13).
+"""Claim guard: a PreToolUse hook refusing guarded Bash writes without the caller's claim.
 
-The cases are the ones that went wrong or mattered in the WSL trial: grep of a writer script,
+The cases are the ones that went wrong or mattered in a trial: grep of a writer script,
 read-only probes, prose about `ssh … uci set` inside a heredoc, a peer's claim, an expired own
 claim, and a registry that no longer parses."""
 import io
@@ -12,8 +12,8 @@ from agent_ops import guard
 from agent_ops.lib import AgentOps
 
 REGISTRY = r"""
-[resources.tia-bench]
-description = "TIA writes"
+[resources.plc-bench]
+description = "PLC writes"
 guard = ['\b(?:powershell(?:\.exe)?|pwsh)\b[^|;&\n]*?(?<![\w-])(?:(?:docsrepo|ugrid)-)?(?:import|compile|download|set)[\w-]*\.ps1']
 
 [resources.net]
@@ -74,34 +74,34 @@ def test_other_tools_pass(env):
 
 def test_own_claim_lets_it_run_and_a_peer_claim_refuses(env, capsys):
     ops = AgentOps()
-    ops.claim("tia-bench", "me-1/111", why="compile", until="+10m")
+    ops.claim("plc-bench", "me-1/111", why="compile", until="+10m")
     assert run("powershell.exe -File compile-plc.ps1") == 0
-    ops.release("tia-bench", "me-1/111")
-    ops.claim("tia-bench", "peer-2/222", why="download", until="+10m")
+    ops.release("plc-bench", "me-1/111")
+    ops.claim("plc-bench", "peer-2/222", why="download", until="+10m")
     assert run("powershell.exe -File compile-plc.ps1") == 2
     err = capsys.readouterr().err
     assert "HELD by peer-2/222" in err and "not permission" in err
-    assert any("REFUSED tia-bench" in e["note"] for e in ops.journal("claim-guard"))
+    assert any("REFUSED plc-bench" in e["note"] for e in ops.journal("claim-guard"))
     ops.close()
 
 
 def test_refusal_journals_which_pattern_matched_and_the_span(env):
-    # WSL review 2026-12-07: the command is cut at 120 chars, often before the script name; the journal
+    # The command is cut at 120 chars, often before the script name; the journal
     # row must say which pattern matched and what, so a refusal can be classified without the transcript.
     ops = AgentOps()
-    ops.claim("tia-bench", "peer-2/222", why="download", until="+10m")
+    ops.claim("plc-bench", "peer-2/222", why="download", until="+10m")
     long_prefix = "cd /some/very/long/path && " * 6
     assert run(long_prefix + "powershell.exe -File compile-plc.ps1") == 2
     note = ops.journal("claim-guard")[-1]["note"]
-    assert note.startswith("REFUSED tia-bench [match tia-bench#")
+    assert note.startswith("REFUSED plc-bench [match plc-bench#")
     assert "«" in note and "compile-plc.ps1" in note.split("]:")[0]
     ops.close()
 
 
 def test_an_expired_own_claim_refuses_with_renew(env, capsys, monkeypatch):
     ops = AgentOps()
-    ops.claim("tia-bench", "me-1/111", until="+1m")
-    ops._conn.execute("update locks set until_epoch = 1 where resource = 'tia-bench'")
+    ops.claim("plc-bench", "me-1/111", until="+1m")
+    ops._conn.execute("update locks set until_epoch = 1 where resource = 'plc-bench'")
     ops._conn.commit()
     ops.close()
     assert run("powershell.exe -File compile-plc.ps1") == 2
@@ -110,11 +110,11 @@ def test_an_expired_own_claim_refuses_with_renew(env, capsys, monkeypatch):
 
 def test_two_resources_in_one_command_need_both(env, capsys):
     ops = AgentOps()
-    ops.claim("tia-bench", "me-1/111", until="+10m")
+    ops.claim("plc-bench", "me-1/111", until="+10m")
     ops.close()
     assert run("powershell.exe -File compile-plc.ps1 && python3 bench/switch_set_ring.py") == 2
     err = capsys.readouterr().err
-    assert "net: not claimed" in err and "tia-bench" not in err.split("\n", 1)[1].split("(you")[0]
+    assert "net: not claimed" in err and "plc-bench" not in err.split("\n", 1)[1].split("(you")[0]
 
 
 def test_unix_user_identity_is_refused(env, monkeypatch, capsys):

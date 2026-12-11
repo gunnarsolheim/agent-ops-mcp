@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Retroactive baseline for the push hook (PLAN-2026-10.md §4, M1/M2 control).
+"""Retroactive baseline for the push hook: what pushes shipped before it existed.
 
-Before the hooks (installed 2026-09-30), nothing journaled what a push carried.
+Before the hooks were installed, nothing journaled what a push carried.
 But the clone's reflog for the remote-tracking branch records every push
 ("update by push", old..new, timestamp), and the transcripts of that period
 still show which session made each commit (git's "[main 1a2b3c4]" line, or
@@ -30,7 +30,7 @@ import re
 import subprocess
 import sys
 from collections import Counter, defaultdict
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 
 PROJECTS = Path(os.environ.get("AGENT_OPS_CLAUDE_PROJECTS") or Path.home() / ".claude/projects")
@@ -44,7 +44,7 @@ def git(repo, *args):
 
 def pushes(repo, since, until):
     branch = git(repo, "rev-parse", "--abbrev-ref", "HEAD").strip()
-    out = git(repo, "reflog", "show", "--date=iso-strict", f"--format=%H%x09%gd%x09%gs", f"origin/{branch}")
+    out = git(repo, "reflog", "show", "--date=iso-strict", "--format=%H%x09%gd%x09%gs", f"origin/{branch}")
     entries = []
     for line in out.splitlines():
         sha, sel, msg = line.split("\t", 2)
@@ -61,7 +61,7 @@ def pushes(repo, since, until):
         if prev is None:
             continue
         try:
-            commits = [l.split("\t", 1) for l in git(repo, "log", "--format=%H%x09%s", f"{prev}..{sha}").splitlines()]
+            commits = [line.split("\t", 1) for line in git(repo, "log", "--format=%H%x09%s", f"{prev}..{sha}").splitlines()]
         except subprocess.CalledProcessError:
             continue
         res.append((ts, prev, sha, commits))

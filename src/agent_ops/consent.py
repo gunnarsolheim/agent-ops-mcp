@@ -1,11 +1,11 @@
 """`agent-ops consent <sha>…`: the session that made a commit says "yes, push it".
 
-Why (DOGFOOD 2026-09-30, winbox review 3, the 2026-10-08 review): when a push
+Why: when a push
 carries a running peer's commit, the hook refuses, the pusher asks the peer over
 SendMessage, the peer says yes in writing — and the hook can't see any of it, so
 the push still needs AGENT_OPS_ALLOW_PUSH with a typed reason. A consented push
 and a reflex override then look the same in the journal, which is the one
-distinction the trial verdict needs. Here the *owner* of the commit records the
+distinction worth measuring. Here the *owner* of the commit records the
 yes; the push check reads it and reports CONSENTED (exit 0), and the journal
 says who agreed and when, in their own words, not the pusher's.
 
@@ -13,8 +13,7 @@ Only the stamped session can consent. The commit's `Agent-Session:` trailer
 names a sessionId; the caller's own sessionId (from the session registry for
 its messaging socket, else CLAUDE_CODE_SESSION_ID) must equal it. The identity
 string (`--owner`, AGENT_OPS_OWNER) is never enough: it is caller-supplied, so
-accepting it let the pusher mint the consent (infra-7b review,
-2026-10-09, verified). Outside a Claude session there is no sessionId and
+accepting it would let the pusher mint the consent. Outside a Claude session there is no sessionId and
 consent is refused. An unstamped commit has nobody to vouch for it, so it is
 refused too: the override with a reason remains for both.
 A consent is per full sha: a rebase or amend makes a new commit, which needs a
@@ -104,8 +103,7 @@ def consent(ops: AgentOps, repo: str, refs: list[str], owner: str, note: str = "
 def hold(ops: AgentOps, repo: str, refs: list[str], owner: str, note: str = "",
          caller_sid: str | None = None, release: bool = False) -> list[str]:
     """`agent-ops hold <sha>…`: the commit's own session says "wait, don't push this yet"
-    (WSL review 2026-10-12: a peer's "wait, I'm asking my user" was pushed over on the pusher's
-    own user's word). While the holding session runs, the push check refuses and an override
+    (a peer's "wait, I'm asking my user" was once pushed over on the pusher's own user's word). While the holding session runs, the push check refuses and an override
     can't lift it; `consent` or `hold --release` does. A hold of an ended session no longer
     blocks: there is nobody left to ask, so the push check reads it UNKNOWN and shows the note."""
     sid, name, todo = _own_commits(repo, refs, caller_sid, "release a hold" if release else "hold")

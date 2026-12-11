@@ -3,8 +3,8 @@
 
 In a checkout that several sessions share, a dirty file may be yours, a
 running peer's work in progress, or left behind by a session that has ended.
-`git status` can't tell them apart. Asked for from a WSL box (2026-09-30: a
-session started with two modified files nobody could attribute). The same
+`git status` can't tell them apart. Asked for after a session started with
+two modified files nobody could attribute. The same
 engine serves the commit-time warning in githooks/prepare-commit-msg.
 
     dirty_by_session.py <repo>                 every dirty or untracked file
@@ -20,26 +20,27 @@ MultiEdit or NotebookEdit call on it since the file's last commit (for a
 file never committed: ever). 🚨 Changes made through the shell — sed, cp, a
 script, `git checkout` — leave no such call, so those files read UNKNOWN,
 never "nobody's". For those, the sessions whose shell commands NAME the file
-since its last commit are listed as a hint ("shell: …"). That is a guess
-(`cat f` names it too), so it never changes the verdict or the exit code.
+since its last commit are listed as a hint ("shell: …"), marked "(wrote)" when
+the command writes it (redirect, sed -i, cp, a script given the path). That is
+a guess (`cat f` names it too), so it never changes the verdict or the exit code.
 
 Subagents (Agent tool) write their own transcripts under
 <sessionId>/subagents/agent-<id>.jsonl. Their edits count as their parent
 session's, except that the caller's own background agent that is still
 running reads OTHER: committing its half-written file is the same mistake as
-committing a peer's (dashboard 2026-09-17). "Still running" = the parent is
+committing a peer's. "Still running" = the parent is
 running, the parent's transcript has no completion notice for the agent after
 the agent's last line, and that line is under AGENT_IDLE old.
 
---strict (dashboard's allow-list, review 2026-09-30): what this session did
+--strict (an allow-list): what this session did
 not write is suspect, not quiet. A file no session edited (UNKNOWN) reads
 SUSPECT, and so does a file that is yours but whose diff has added or removed
 lines that none of your Edit/Write calls wrote (a peer's sed cleanup riding
-along in your four-line fix, dashboard 2026-08-28). Lines are compared
+along in your four-line fix). Lines are compared
 stripped; a Write of the whole file accounts for every removed line. Both
 exit 1. Opt-in per repo.
 A file your OWN shell command wrote (sed -i, > f, cp/mv/tee, a heredoc script with write_text/open(..,'w'),
-…) reads NOTE instead of SUSPECT, and doesn't fail: dashboard 2026-09-30, where 4 of 6 commits were
+…) reads NOTE instead of SUSPECT, and doesn't fail: in one repo 4 of 6 commits were
 script-made and a warning on most commits gets ignored. It stays SUSPECT when a running peer's shell
 named the file too (the peer may have written lines into it), or when a peer edited it (OTHER).
 
@@ -80,7 +81,7 @@ def target_files(repo: str, argv: list[str]) -> list[str]:
     if "--" in argv:
         return [p for p in argv[argv.index("--") + 1:] if p]
     if "--staged" in argv:
-        # --no-renames: a staged rename lists its deleted source too (half a rename, dashboard 08-31)
+        # --no-renames: a staged rename lists its deleted source too (half a rename)
         return [p for p in git(repo, "diff", "--cached", "--name-only", "--no-renames", "-z").split("\0") if p]
     out, entries = [], git(repo, "status", "--porcelain=v1", "-z", "--untracked-files=all").split("\0")
     i = 0
@@ -104,7 +105,7 @@ def _lines(text) -> set[str]:
 
 
 # An Edit often replaces part of a line, so its new_string is a fragment of the line git shows. Matching
-# whole lines only flagged those as SUSPECT (DOGFOOD 10-26..11-02: five reports; one Edit appending a
+# whole lines only flagged those as SUSPECT (five reports in one week; one Edit appending a
 # sentence to a long line, and a line built by two stacked Edits). A diff line is also explained when it
 # CONTAINS one of the session's fragments — at least FRAGMENT_MIN chars, so a `}` or `)` cannot explain
 # an unrelated line.
@@ -114,7 +115,7 @@ FRAGMENT_MIN = 12
 def unexplained(diff: set[str], mine: set[str]) -> set[str]:
     """The diff lines that neither equal nor contain a line/fragment from the session's Edit/Write calls."""
     frags = [f for f in mine if len(f) >= FRAGMENT_MIN]
-    return {l for l in diff if l not in mine and not any(f in l for f in frags)}
+    return {line for line in diff if line not in mine and not any(f in line for f in frags)}
 
 
 @dataclass
@@ -138,7 +139,7 @@ class Seen:
 
 # A shell command that names a file AND writes it (strict-mode NOTE). Naming alone is not enough:
 # `cat f`, `grep x f` and `git diff f` name it too, and counting those would hide a peer's shell edit
-# in any file the committer merely looked at (dashboard 2026-08-28). Heredoc bodies are part of the
+# in any file the committer merely looked at. Heredoc bodies are part of the
 # Bash command text, so `python3 - <<EOF … Path("gen.md").write_text(…)` is seen.
 _SCRIPT_WRITE = re.compile(r"write_text|write_bytes|\.write\(|open\([^)]*['\"][wax]\+?['\"]|json\.dump\("
                            r"|os\.replace\(|shutil\.(copy|move)|\.rename\(|\.unlink\(")
@@ -155,7 +156,7 @@ def shell_writes(cmd: str, name: str) -> bool:
 
 def transcript_session(f: Path) -> str:
     """The sessionId a transcript belongs to. A subagent's is <sessionId>/subagents/agent-<id>.jsonl:
-    filtering on the file name missed every subagent in --running-only (review 2026-09-30)."""
+    filtering on the file name missed every subagent in --running-only."""
     return f.parent.parent.name if f.parent.name == "subagents" else f.stem
 
 
@@ -171,7 +172,7 @@ def _record(seen: Seen, name: str, inp: dict, sid: str) -> None:
             seen.removed.setdefault(sid, set()).update(_lines(e.get("old_string")))
 
 
-# `cd <dir>` in a command (winbox review 3): relative names after it are under <dir>. Resolved
+# `cd <dir>` in a command: relative names after it are under <dir>. Resolved
 # from the transcript's cwd, one cd after another; ~ and $HOME expand. Any other variable
 # (`cd $S/work`) can't be resolved from the transcript, so it is skipped: use absolute paths there.
 _CD = re.compile(r"(?:^|[;&|(]|\n)\s*cd\s+(['\"]?)([^\s;&|'\")]+)\1")
@@ -198,7 +199,7 @@ def edits(paths: dict[str, float], top: str, only: set[str] | None = None
     """(abs path → Seen, for edit calls after `paths[p]`; (sessionId, agentId) → its transcript).
     `only`: read just these sessions' transcripts, their subagents' included. The
     commit hook needs only running sessions, and ~/.claude/projects runs to
-    gigabytes (4.9 GB here, 2026-09-30)."""
+    gigabytes (4.9 GB on one machine)."""
     found = {p: Seen() for p in paths}
     agent_files: dict[tuple[str, str], Path] = {}
     if not paths or not PROJECTS.is_dir():
@@ -271,7 +272,7 @@ def shell_hits(cmd: str, cwd: str, top: str, rel: dict[str, str]) -> list[tuple[
 def inflight_command() -> tuple[str, str] | None:
     """(command text, its shell's cwd) of the Bash call running this hook, if any. Claude Code writes a
     call to the transcript only after it returns, so `write … && git commit` in ONE call was invisible
-    (winbox review 3, 2b; confirmed 2026-09-30). Its `bash -c` wrapper, a child of $CLAUDE_PID, has
+    (confirmed by test). Its `bash -c` wrapper, a child of $CLAUDE_PID, has
     the text in `eval '…'`. That wrapper is Claude Code's, not a contract: anything missing → None."""
     claude = os.environ.get("CLAUDE_PID")
     pid = os.getppid()
@@ -331,7 +332,7 @@ def agent_info(f: Path, parent_running: bool) -> tuple[bool, str]:
         parent = f.parent.parent.with_suffix(".jsonl").read_text(errors="replace").splitlines()
     except OSError:
         return True, label
-    done = _last_ts((l for l in parent if "task-notification" in l), f"<task-id>{aid}</task-id>")
+    done = _last_ts((line for line in parent if "task-notification" in line), f"<task-id>{aid}</task-id>")
     return not (done is not None and done >= last), label
 
 
@@ -358,10 +359,9 @@ def diff_lines(top: str, path: str, staged: bool) -> tuple[set[str], set[str]] |
     return added, removed
 
 
-# Claude Code writes a finished Edit/Write call to its transcript a few seconds late: probe 2026-10-12,
+# Claude Code writes a finished Edit/Write call to its transcript a few seconds late: in a probe,
 # an Edit's lines appeared ~4 s after the edit, while a Bash call of the same response was still running.
-# notes fea81725 read SUSPECT ("no Edit/Write by you") for an Edit made 1 s before its commit (DOGFOOD
-# beca81f). So a file changed in the last LAG_WINDOW s that shows no edit of the caller's yet is read
+# A commit read SUSPECT ("no Edit/Write by you") for an Edit made 1 s before it. So a file changed in the last LAG_WINDOW s that shows no edit of the caller's yet is read
 # again for up to LAG_WAIT s. A file the caller's own shell wrote is skipped: no Edit will ever come
 # (the `python3 - <<EOF … && git commit` pattern), and it must not cost a wait on every commit.
 LAG_WINDOW = float(os.environ.get("AGENT_OPS_LAG_WINDOW", "20"))
@@ -475,7 +475,10 @@ def main(argv: list[str]) -> int:
             tag, k = "ENDED: " + ", ".join(f"{who(s)} {when(by[s])}" for s in others), "ended"
         counts[k] += 1
         if k in ("unknown", "suspect") and seen.shell:
-            tag += "; shell: " + ", ".join(sorted("you" if s == me else who(s) for s in seen.shell))
+            # "(wrote)": the command writes the file (redirect, sed -i, cp …), not just names it; the orphan
+            # sweep counts such a file as that session's work in progress when the session is running.
+            tag += "; shell: " + ", ".join(sorted(("you" if s == me else who(s))
+                                                 + (" (wrote)" if s in seen.shell_writes else "") for s in seen.shell))
         lines.append(f"  {p:<48}  {tag}")
 
     caller = f"you = {who(me)}" if me else "caller session UNKNOWN"

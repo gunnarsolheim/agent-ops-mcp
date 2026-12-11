@@ -1,12 +1,12 @@
 #!/bin/bash
 # agent-ops-hook prepare-commit-msg — marker used by `agent-ops install-hooks`; keep this line.
 # Stamps the Claude session that makes a commit: `Agent-Session: <sessionId> <name/pid>`.
-# Source: ~/src/agent-ops-mcp/githooks/. Install per clone with `agent-ops install-hooks <repo>`,
-# or copy it into a tracked .githooks/ as botrepo, trader and infra do.
+# Source: githooks/ in the agent-ops checkout. Install per clone with `agent-ops install-hooks <repo>`,
+# or copy it into a tracked .githooks/ of the repo.
 #
-# Why (2026-09-30, agent-ops DOGFOOD idea 2): the push check guessed a commit's session from
-# transcripts. That missed `-q` commits at first, reads UNKNOWN for a commit chained into the
-# same shell command as the check (snag 8), and loses every rebased or amended commit. The
+# Why: the push check guessed a commit's session from transcripts. That missed `-q` commits at
+# first, reads UNKNOWN for a commit chained into the same shell command as the check, and
+# loses every rebased or amended commit. The
 # trailer travels with the commit, so pre-push can read it exactly.
 #
 # The stamp is pushed wherever the repo goes. Per repo, `git config agentops.trailer`:
@@ -16,7 +16,7 @@
 # Outside a Claude session (a person at a terminal, cron) nothing is added. An amend by
 # another session replaces the stamp: the amender made the commit that gets pushed.
 # Rebase and cherry-pick keep the original stamp: the merge backend does run this hook for each
-# replayed commit (2026-10-14), so a replay is detected and left alone; the apply backend runs no hook.
+# replayed commit, so a replay is detected and left alone; the apply backend runs no hook.
 #
 # Also WARNS (never blocks) when a staged file was edited by another session that is still
 # running, since that file's last commit (scripts/dirty_by_session.py --staged --running-only):
@@ -41,7 +41,7 @@ AO=${AGENT_OPS_HOME:-$HOME/.local/share/agent-ops/current}   # a pinned release:
 # pinned copy (`agent-ops pin`), the checkout's uncommitted edits must never run here.
 export PYTHONPATH="$AO/src${PYTHONPATH:+:$PYTHONPATH}"
 # A check's verdict: exit 1 counts only with its closing `agent-ops-verdict: FAIL` line. A crash or a
-# syntax error also exits 1, and was reported as "another session's commits" (winbox review 2).
+# syntax error also exits 1, and was reported as "another session's commits".
 checked() {   # usage: out=$(…); rc=$?; checked  → sets rc (99 = crashed) and strips the verdict line
   local v; v=$(grep -x 'agent-ops-verdict: [A-Z]*' <<<"$out" | tail -1)
   out=$(grep -v '^agent-ops-verdict: ' <<<"$out")
@@ -49,6 +49,20 @@ checked() {   # usage: out=$(…); rc=$?; checked  → sets rc (99 = crashed) an
   return 0
 }
 [ -x "$AO/.venv/bin/python" ] && [ -f "$AO/scripts/commit_trailer.py" ] || exit 0
+
+# A push of this repo running right now (any session, a person, cron): this commit moves the branch
+# under it, and a pre-push that re-reads the branch at its end refuses (seen: one session's commit
+# landed in a repo while a peer session was pushing it). Warns, never blocks; exit 3 =
+# can't tell here (no /proc), quiet.
+if [ -f "$AO/scripts/push_running.py" ]; then
+  pr=$("$AO/.venv/bin/python" "$AO/scripts/push_running.py" "$(git rev-parse --show-toplevel)"); prc=$?
+  if [ $prc = 1 ] && [ -n "$pr" ]; then
+    printf 'prepare-commit-msg: WARNING — a push of this repo is running:\n%s\n' "$pr" >&2
+    echo "prepare-commit-msg: this commit moves the branch under that push; a pre-push that re-reads the branch may refuse it. Tell that session (SendMessage) that you committed, so it knows why and can push again." >&2
+    "$AO/.venv/bin/python" -m agent_ops.cli log "hook-$(repo_name)-commit" "WARN commit during a running push: $(head -2 <<<"$pr" | tr '\n' ';')" \
+      >/dev/null 2>&1 || true
+  fi
+fi
 
 if [ -f "$AO/scripts/dirty_by_session.py" ]; then
   top=$(git rev-parse --show-toplevel)
@@ -76,7 +90,7 @@ val=$("$AO/.venv/bin/python" "$AO/scripts/commit_trailer.py" "--mode=$mode") || 
 
 # An amend re-stamps the commit as the amender, so session B amending A's unpushed commit would
 # take it over and the push guard would pass. Warn when the stamp being replaced belongs to
-# another session that is still running (WSL test 2026-09-30).
+# another session that is still running.
 # Amend is read from git's own argv (/proc/$PPID/cmdline, as pre-commit does): with `--amend -m`
 # the source is "message" and the old stamp is already gone from the message file, so the stamp
 # is read from HEAD, which is still the commit being amended. `-c/-C <commit>` (source "commit",
@@ -97,8 +111,8 @@ if [ -n "$amend" ]; then
   fi
 fi
 
-# A rebase (merge backend) or cherry-pick replays other commits through this hook (2026-10-14
-# review: B's `git rebase origin/main` inside a session re-stamped A's commits as B, and pre-push
+# A rebase (merge backend) or cherry-pick replays other commits through this hook (seen: B's
+# `git rebase origin/main` inside a session re-stamped A's commits as B, and pre-push
 # then passed them as B's). In a replay the commit is still the original author's: keep the stamp
 # it carries, add none if it had none. Only an amend re-stamps. The apply backend runs no hook.
 replay=""
@@ -121,5 +135,5 @@ if [ -n "$replay" ] && [ -z "$amend" ]; then
 fi
 
 # --where start: the stamp goes first in the trailer block, so a convention that ends the
-# message with Co-Authored-By still holds (WSL test 2026-09-30).
+# message with Co-Authored-By still holds.
 git interpret-trailers --in-place --where start --if-exists replace --trailer "Agent-Session: $val" "$1"

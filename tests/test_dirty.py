@@ -78,12 +78,12 @@ def test_my_own_edit_is_ok(repo, tmp_path):
 
 
 def test_a_running_peers_edit_is_other(repo, tmp_path):
-    """The WSL case: a session starts with modified files nobody can attribute."""
-    running(tmp_path, "sess-peer", "winbox-47")
+    """The original case: a session starts with modified files nobody can attribute."""
+    running(tmp_path, "sess-peer", "peer-47")
     (repo / "shared.md").write_text("v2\n")
     tool_call(tmp_path, "sess-peer", "Write", {"file_path": str(repo / "shared.md"), "content": "v2\n"})
     code, out = run(repo, tmp_path)
-    assert code == 1 and "OTHER: winbox-47" in out, out
+    assert code == 1 and "OTHER: peer-47" in out, out
 
 
 def test_an_ended_sessions_edit_is_ended_not_other(repo, tmp_path):
@@ -102,11 +102,19 @@ def test_an_edit_before_the_last_commit_does_not_count(repo, tmp_path):
 
 
 def test_a_shell_command_naming_the_file_is_a_hint_not_a_verdict(repo, tmp_path):
-    running(tmp_path, "sess-peer", "winbox-a1")
+    running(tmp_path, "sess-peer", "peer-a1")
     (repo / "shared.md").write_text("v2\n")
     tool_call(tmp_path, "sess-peer", "Bash", {"command": f"sed -i s/v1/v2/ {repo}/shared.md"})
     code, out = run(repo, tmp_path)
-    assert code == 3 and "shell: winbox-a1" in out, out
+    assert code == 3 and "shell: peer-a1 (wrote)" in out, out
+
+
+def test_a_shell_command_that_only_reads_the_file_is_not_marked_wrote(repo, tmp_path):
+    running(tmp_path, "sess-peer", "peer-a1")
+    (repo / "shared.md").write_text("v2\n")
+    tool_call(tmp_path, "sess-peer", "Bash", {"command": f"cat {repo}/shared.md"})
+    code, out = run(repo, tmp_path)
+    assert "shell: peer-a1" in out and "(wrote)" not in out, out
 
 
 def test_staged_only_and_explicit_paths(repo, tmp_path):
@@ -135,14 +143,14 @@ needs_venv = pytest.mark.skipif(not (ROOT / ".venv/bin/python").exists(), reason
 @needs_venv
 def test_committing_a_file_a_running_peer_edited_warns_but_commits(repo, tmp_path):
     sh(repo, "git", "config", "core.hooksPath", str(ROOT / "githooks"))
-    running(tmp_path, "sess-peer", "winbox-47")
+    running(tmp_path, "sess-peer", "peer-47")
     (repo / "shared.md").write_text("v2\n")
     tool_call(tmp_path, "sess-peer", "Edit", {"file_path": str(repo / "shared.md")})
     e = dict(env_for(tmp_path), AGENT_OPS_HOME=str(ROOT), AGENT_OPS_DB=str(tmp_path / "ops.db"))
     p = subprocess.run(["git", "commit", "-q", "-m", "docs: mine", "--", "shared.md"], cwd=repo, env=e,
                        capture_output=True, text=True)
     assert p.returncode == 0, p.stderr                            # a warning, never a block
-    assert "WARNING" in p.stderr and "winbox-47" in p.stderr, p.stderr
+    assert "WARNING" in p.stderr and "peer-47" in p.stderr, p.stderr
     j = subprocess.run([str(ROOT / ".venv/bin/agent-ops"), "journal", "hook-work-commit"], env=e,
                        capture_output=True, text=True).stdout
     assert "WARN" in j and "shared.md" in j, j
@@ -158,7 +166,7 @@ def test_no_warning_for_my_own_staged_edit(repo, tmp_path):
     assert p.returncode == 0 and "WARNING" not in p.stderr, p.stderr
 
 
-# --- review 2026-09-30: subagents, mixed owners, --strict ------------------------------------
+# --- subagents, mixed owners, --strict ------------------------------------------------------
 
 def agent_call(tmp_path, parent, aid, name, inp, *, at=None, desc="fix checks"):
     """A tool call in a subagent's own transcript: <parent>/subagents/agent-<aid>.jsonl."""
@@ -183,15 +191,15 @@ def agent_done(tmp_path, parent, aid, at=None):
 
 def test_running_only_reads_a_running_peers_subagent(repo, tmp_path):
     """The bug: --running-only matched transcripts by file name, and a subagent's is agent-<id>."""
-    running(tmp_path, "sess-peer", "dashboard-3")
+    running(tmp_path, "sess-peer", "peer-3")
     (repo / "shared.md").write_text("v2\n")
     agent_call(tmp_path, "sess-peer", "a1", "Edit", {"file_path": str(repo / "shared.md")})
     code, out = run(repo, tmp_path, "--running-only")
-    assert code == 1 and "OTHER: dashboard-3" in out, out
+    assert code == 1 and "OTHER: peer-3" in out, out
 
 
 def test_my_running_background_agent_is_other(repo, tmp_path):
-    """dashboard 2026-09-17: the session's own background agent had half-written the file."""
+    """Seen: the session's own background agent had half-written the file."""
     running(tmp_path, "sess-me", "me")
     (repo / "shared.md").write_text("v2\n")
     agent_call(tmp_path, "sess-me", "a1", "Edit", {"file_path": str(repo / "shared.md")}, desc="add checks")
@@ -249,7 +257,7 @@ def test_strict_unknown_is_suspect(repo, tmp_path):
 
 
 def test_strict_flags_lines_my_edits_did_not_write(repo, tmp_path):
-    """dashboard 2026-08-28: a four-literal fix also carried a peer's shell cleanup."""
+    """Seen: a four-literal fix also carried a peer's shell cleanup."""
     (repo / "shared.md").write_text("v1\nkeep\nold junk\n")
     sh(repo, "git", "commit", "-q", "-am", "more", env=dict(os.environ, GIT_COMMITTER_DATE=f"{int(time.time()) - 30} +0000"))
     (repo / "shared.md").write_text("v2\nkeep\n")          # my v1→v2, plus someone's sed deleting "old junk"
@@ -277,7 +285,7 @@ def test_strict_write_accounts_for_every_removed_line(repo, tmp_path):
 
 
 def test_staged_rename_lists_its_deleted_source(repo, tmp_path):
-    """dashboard 2026-08-31: a peer staged half a rename between the diff and the commit."""
+    """Seen: a peer staged half a rename between the diff and the commit."""
     sh(repo, "git", "mv", "shared.md", "moved.md")
     code, out = run(repo, tmp_path, "--staged")
     assert "shared.md" in out and "moved.md" in out, out
@@ -314,14 +322,14 @@ def test_a_linked_worktree_journals_under_the_repo_name(repo, tmp_path):
     assert "WARN" in journal("hook-work-commit") and "WARN" not in journal("hook-wt-commit")
 
 
-# --- review 2 (2026-09-30): NOTE for your own script-made files, crash ≠ refusal -------------
+# --- NOTE for your own script-made files, crash ≠ refusal ------------------------------------
 
 def bash(tmp_path, sid, cmd, cwd):
     tool_call(tmp_path, sid, "Bash", {"command": cmd}, cwd=str(cwd))
 
 
 def test_strict_note_for_a_file_my_heredoc_script_wrote(repo, tmp_path):
-    """dashboard: 4 of 6 commits were `python3 - <<EOF` rewrites; SUSPECT on each gets ignored."""
+    """In one repo 4 of 6 commits were `python3 - <<EOF` rewrites; SUSPECT on each gets ignored."""
     (repo / "gen.md").write_text("generated\n")
     bash(tmp_path, "sess-me", "python3 - <<'EOF'\nfrom pathlib import Path\np = Path(\"gen.md\")\n"
          "p.write_text('generated\\n')\nEOF", repo)
@@ -332,7 +340,7 @@ def test_strict_note_for_a_file_my_heredoc_script_wrote(repo, tmp_path):
 def test_strict_reading_a_file_is_not_writing_it(repo, tmp_path):
     """`cat`/`grep`/`git diff` name a file too; that must not downgrade a peer's change to a NOTE."""
     (repo / "shared.md").write_text("v2 by someone's sed\n")
-    bash(tmp_path, "sess-me", f"cat shared.md && git diff shared.md 2>&1", repo)
+    bash(tmp_path, "sess-me", "cat shared.md && git diff shared.md 2>&1", repo)
     code, out = run(repo, tmp_path, "--strict")
     assert code == 1 and "SUSPECT" in out, out
 
@@ -397,7 +405,7 @@ def test_the_commit_hook_shows_and_journals_a_note(repo, tmp_path):
 
 
 def test_strict_note_after_a_relative_cd_into_the_repo(repo, tmp_path):
-    """winbox review 3: a session started elsewhere, `cd`s in, then uses relative names."""
+    """A session started elsewhere, `cd`s in, then uses relative names."""
     (repo / "gen.md").write_text("generated\n")
     bash(tmp_path, "sess-me", f"cd {repo.name} && sed -i 's/x/y/' gen.md", repo.parent)
     code, out = run(repo, tmp_path, "--strict")
@@ -433,7 +441,7 @@ def test_cd_dirs_resolves_in_sequence():
 
 
 def test_strict_note_for_a_write_in_the_same_call_as_the_commit(repo, tmp_path):
-    """winbox review 3, 2b: Claude Code logs a Bash call only after it returns, so a script and the
+    """Claude Code logs a Bash call only after it returns, so a script and the
     commit in one call were SUSPECT. The hook reads the running call from its `bash -c … eval '…'`
     wrapper (a child of $CLAUDE_PID) instead."""
     call = f"echo \"it's generated\" > gen.md && {sys.executable} {SCRIPT} {repo} --strict"
@@ -448,7 +456,7 @@ def test_strict_note_for_a_write_in_the_same_call_as_the_commit(repo, tmp_path):
 
 
 def test_a_late_transcript_line_for_my_edit_is_waited_for(repo, tmp_path):
-    """notes fea81725 (2026-10-12): an Edit 1 s before the commit read SUSPECT, because Claude Code
+    """An Edit 1 s before the commit read SUSPECT, because Claude Code
     writes the call to the transcript ~4 s late. The edit lands in the transcript 1.5 s after the check starts."""
     import threading
     (repo / "shared.md").write_text("v1\nmy line\n")
@@ -487,7 +495,7 @@ def test_no_wait_for_an_old_change_or_a_file_my_shell_wrote(repo, tmp_path):
 
 
 def test_strict_passes_an_edit_of_part_of_a_line(repo, tmp_path):
-    """DOGFOOD 10-31 (notes-6a): one Edit appending a sentence to a long line read SUSPECT."""
+    """One Edit appending a sentence to a long line read SUSPECT."""
     (repo / "shared.md").write_text("v1 step 7: run the check. Then log the result.\n")
     sh(repo, "git", "commit", "-q", "-am", "long", env=dict(os.environ, GIT_COMMITTER_DATE=f"{int(time.time()) - 30} +0000"))
     (repo / "shared.md").write_text("v1 step 7: run the check. Then log the result and the date.\n")
@@ -499,7 +507,7 @@ def test_strict_passes_an_edit_of_part_of_a_line(repo, tmp_path):
 
 
 def test_strict_passes_a_line_two_stacked_edits_built(repo, tmp_path):
-    """DOGFOOD 10-30 (notes-7f): Edit 1 replaced a line's start, Edit 2 a phrase inside that new text."""
+    """Edit 1 replaced a line's start, Edit 2 a phrase inside that new text."""
     (repo / "shared.md").write_text("old start of the line, rest unchanged here\n")
     sh(repo, "git", "commit", "-q", "-am", "base2", env=dict(os.environ, GIT_COMMITTER_DATE=f"{int(time.time()) - 30} +0000"))
     (repo / "shared.md").write_text("brand new beginning text, rest unchanged here\n")

@@ -1,7 +1,8 @@
-"""`agent-ops report [--since 30d]`: the trial's measures, counted from the journal.
+"""`agent-ops report [--since 30d]`: usage measures, counted from the journal.
 
-docs/PLAN-2026-10.md §4 names nine claims (M1–M9) and, for each, a measure
-with a denominator and a control. This prints the ones the journal alone can
+The tool makes nine claims (M1–M9: attribution, prevention, overrides,
+harm, locks, commit hook, checks, cost, scenarios), each with a measure that
+has a denominator and a control. This prints the ones the journal alone can
 answer, so a verdict is a query and not a reading session. M4 (did a shipped
 foreign commit need a fix within 24 h) needs the repos and stays a manual step;
 M9 is the scenario suite.
@@ -11,14 +12,14 @@ formats are the ones lib.py, checks.py and the hooks write:
   hook-<repo>-push    "<VERDICT>[(…)] [reason] refs/…: N commit(s) would be pushed — a yours, b other
                        running sessions', c ended sessions', d unattributed[, e consented]; …"
   hook-<repo>-commit  "WARN: …" / "SUSPECT: …" / "NOTE: …"
-  <resource>          "claimed (until=…): …" / "released by …" / "FORCE-released by … (was held by …)" / "REFUSED …"
+  <resource>          "claimed (until=…): …" / "re-claimed own claim (was …)" / "released by …" / "FORCE-released by … (was held by …)" / "REFUSED …"
   claim-guard         "REFUSED <resource>…: <command>" — the PreToolUse claim guard (not an M5 refusal)
   check-<name>        "OK, 0.3s — …" / "FAIL, …" / "UNKNOWN, …" / "REFUSED arg=…"
   consent             "consented <sha>… in <repo>: …"
   hold                "held <sha>… in <repo>: …" / "released <sha>… in <repo>"
   note                "#<id> for <repo>: …" / "#<id> for <repo>: done"
 `--since pin` / `--until pin` cut at the latest `agent-ops pin`, so a change to the hooks can be
-measured before and after (2026-10-12: consent v2 pinned ahead of the trial verdict).
+measured before and after (e.g. pin before a new consent rule ships).
 """
 from __future__ import annotations
 
@@ -69,8 +70,8 @@ def measures(rows: list[tuple]) -> dict:
     per_repo: dict[str, Counter] = defaultdict(Counter)
     shipped = Counter()               # commits that actually went out, by attribution
     overrides_with_reason = overrides_naming = overridden_refusals = resolved_by_consent = overrides_naming_none = upfront = 0
-    own_push: list = []                 # refusals answered by an OK push from the same owner within the hour (#1092)
-    peer_push: list = []                # refusals followed by a push from a session the refusal held commits of (#1833)
+    own_push: list = []                 # refusals answered by an OK push from the same owner within the hour
+    peer_push: list = []                # refusals followed by a push from a session the refusal held commits of
     fail_to_override: list[float] = []
     last_fail: dict[tuple[str, str], str] = {}
     last_override: dict[tuple[str, str], str] = {}
@@ -79,7 +80,7 @@ def measures(rows: list[tuple]) -> dict:
     open_attempt: dict[tuple[str, str], dict] = {}   # the latest attempt per repo+owner that nothing answered yet
     for i, r, at, o, n in pushes:
         # Key on the session name: the "/<pid>" after it changes when a session restarts or is resumed, and a
-        # refusal answered after that looked unanswered (WSL review 2026-12-07, M2 #799 / #1262).
+        # refusal answered after that would look unanswered.
         full_owner, o = o, o.split("/")[0]   # the list to look at by hand still shows the full owner
         v = _VERDICT.match(n)
         if not v:
@@ -89,13 +90,13 @@ def measures(rows: list[tuple]) -> dict:
         if kind == "FAIL" and detail == "(override without a reason)":
             kind = "FAIL-no-reason"
         elif kind == "FAIL" and detail == "(held)":
-            kind = "FAIL-held"                      # its own session said wait (`agent-ops hold`, 2026-10-12)
+            kind = "FAIL-held"                      # its own session said wait (`agent-ops hold`)
         elif kind == "FAIL" and detail == "(override of a hold)":
             kind = "FAIL-override-of-hold"
         # One refusal = one attempt: the same owner refused again on the same repo within 5 min is a
-        # retry (seconds apart in 3 of 22 rows on 10-09), not a second refusal. Overridden refusals are
+        # retry (seconds apart in 3 of 22 rows in one early sample), not a second refusal. Overridden refusals are
         # counted from the OVERRIDE(FAIL) rows themselves, whatever their distance from the FAIL (one
-        # was 75 min later): a pair is only used for the latency (infra-7b review, 2026-10-09).
+        # was 75 min later): a pair is only used for the latency.
         if kind in ("FAIL", "FAIL-no-reason"):
             fail_times[(r, o)].append(at)
         if kind in ("FAIL", "FAIL-no-reason") and (r, o) in last_fail and _secs(last_fail[(r, o)], at) <= 300:
@@ -119,27 +120,29 @@ def measures(rows: list[tuple]) -> dict:
         consented_push = kind == "CONSENTED" or (kind == "UNKNOWN" and pc is not None and int(pc.group(6) or 0) > 0)
         # An UNKNOWN push that carried consented commits is the same answer: after the consent the range also
         # held an ENDED session's commit, which makes the verdict UNKNOWN (warned, passed) instead of CONSENTED.
-        # On host-a that was 3 of the 4 "neither within 1 h" rows on 2026-12-07 (#2671 #3075 #3084).
+        # In one sample that was 3 of the 4 "neither within 1 h" rows.
         if consented_push and (r, o) in last_fail and _secs(last_fail[(r, o)], at) <= 3600:
-            # The refusal was resolved the intended way: the commit's own session consented (10-09).
+            # The refusal was resolved the intended way: the commit's own session consented.
             last_fail.pop((r, o))
             open_attempt.pop((r, o))["resolved"] = True
             resolved_by_consent += 1
         if kind == "OK" and (r, o) in open_attempt and _secs(open_attempt[(r, o)]["at"], at) <= 3600:
-            # The third way out (2026-10-20, #1092 looked at): the refused session pushed only its own commits
-            # (`git push origin <sha>:main`), and the peer pushed its own 65 s later. Not an override, not a
+            # The third way out: the refused session pushed only its own commits
+            # (`git push origin <sha>:main`), and the peer pushed its own later (65 s, in the case seen). Not an override, not a
             # consent, and not "nobody answered": the refusal worked as designed.
-            a = open_attempt.pop((r, o)); a["resolved"] = True
+            a = open_attempt.pop((r, o))
+            a["resolved"] = True
             last_fail.pop((r, o), None)
             own_push.append(a["id"])
         if kind in ("OK", "OVERRIDE", "CONSENTED"):
-            # The fourth way out (2026-11-03, #1833 looked at; #153 and #380 had the same shape): the refusal held
+            # The fourth way out (seen in several journal rows): the refusal held
             # another running session's commits, and that session pushed to the same repo within the hour, here
             # with an override naming the refused session's go. The journal does not say which commits each push
             # carried, so this class is "a peer pushed after", not proof that the same commits went out.
             for key in [k for k, a in open_attempt.items()
                         if k[0] == r and k[1] != o and a["others"] > 0 and _secs(a["at"], at) <= 3600]:
-                a = open_attempt.pop(key); a["resolved"] = True
+                a = open_attempt.pop(key)
+                a["resolved"] = True
                 last_fail.pop(key, None)
                 peer_push.append(a["id"])
         if kind == "OVERRIDE":
@@ -148,7 +151,7 @@ def measures(rows: list[tuple]) -> dict:
                 last_override[(r, o)] = at
                 # Set up front = ALLOW_PUSH on the first try: no refusal row from this repo+owner in the hour
                 # before, retries included. Counted directly, never as a difference of two populations
-                # (2026-10-19: `overridden − pairs` printed −1 when an OVERRIDE(OK) made a pair).
+                # (`overridden − pairs` once printed −1 when an OVERRIDE(OK) made a pair).
                 if not any(0 <= _secs(f, at) <= 3600 for f in fail_times[(r, o)] if f != at):
                     upfront += 1
             if reason:
@@ -174,8 +177,8 @@ def measures(rows: list[tuple]) -> dict:
     m["shipped"] = dict(shipped)
     refusals = verdicts["FAIL"] + verdicts["FAIL-no-reason"]
     # "Neither within 1 h" is the list of refusal attempts nothing answered inside the hour — no override, no
-    # consent — as rows to look at by hand (on 10-09: one overridden 75 min later, one retried 3 h later, one
-    # never). A list, not a formula: `attempts − pairs − consented` gave 4 where the rows gave 3 (2026-10-14).
+    # consent — as rows to look at by hand (in one sample: one overridden 75 min later, one retried 3 h later,
+    # one never). A list, not a formula: `attempts − pairs − consented` once gave 4 where the rows gave 3.
     unpaired = [(a["at"], a["repo"], a["owner"], a["id"]) for a in attempts if not a["resolved"]]
     m["prevention"] = {"refusal_attempts": refusals, "overridden_refusals": overridden_refusals,
                        "overrides_set_up_front": upfront,
@@ -201,9 +204,9 @@ def measures(rows: list[tuple]) -> dict:
     lock_rows = [(r, at, o, n) for r, at, o, n in rows
                  if not r.startswith(("hook-", "check-")) and r not in ("consent", "hold", "note", "agent-ops-pin", "claim-guard")]
     # claim-guard rows are the PreToolUse hook refusing a guarded write without the claim: a success of the
-    # tool, not a lock conflict, so they are counted apart from M5's refused claims (2026-10-13 review)
+    # tool, not a lock conflict, so they are counted apart from M5's refused claims
     guard_refusals = sum(1 for r, _, _, n in rows if r == "claim-guard" and n.startswith("REFUSED"))
-    claims = sum(1 for *_, n in lock_rows if n.startswith("claimed"))
+    claims = sum(1 for *_, n in lock_rows if n.startswith(("claimed", "re-claimed own")))   # a re-claim of your own is a claim, not a refusal
     refused = sum(1 for *_, n in lock_rows if n.startswith("REFUSED"))
     # lib.release writes "FORCE-released by X (was held by Y)"; "released (forced)" is the older test-only spelling
     forced = sum(1 for *_, n in lock_rows if n.startswith("FORCE-released") or (n.startswith("released") and "forc" in n))
@@ -281,7 +284,7 @@ def render(m: dict, since_label: str, window: tuple[str, str] | None) -> str:
              f"FAIL→OVERRIDE pairs {o['fail_to_override_n']}, median {med:.0f} s, under 40 s {o['fail_to_override_under_40s']}"
              if med is not None else
              f"M3 overrides — {o['total']}: with reason {o['with_reason']}, reason names a session or time {o['reason_names_session_or_time']}; no FAIL→OVERRIDE pairs")
-    L.append(f"    reason names none of the sessions the refusal listed (since 2026-10-12): {o['reason_names_none_of_the_refused']}; "
+    L.append(f"    reason names none of the sessions the refusal listed: {o['reason_names_none_of_the_refused']}; "
              f"holds recorded {m['holds']['recorded']}, released {m['holds']['released']}, pushes refused by a hold "
              f"{m['holds']['pushes_refused']}, overrides refused by a hold {m['holds']['overrides_refused']}")
     L.append("M4 harm — manual: for each OVERRIDE/CONSENTED push, a fix or revert on the same files within 24 h? (needs the repos)")
@@ -291,13 +294,13 @@ def render(m: dict, since_label: str, window: tuple[str, str] | None) -> str:
              f"forced releases {k['forced_releases']}, near-misses (claim ≤10 min after another owner's release) {k['near_misses_10min']}; "
              f"claim-guard refusals (a guarded write without the claim, not counted above) {k['guard_refusals']}")
     cw = m["commit_warnings"]
-    L.append(f"M6 commit hook — " + (", ".join(f"{k} {v}" for k, v in sorted(cw.items())) if cw else "no warnings journaled"))
+    L.append("M6 commit hook — " + (", ".join(f"{k} {v}" for k, v in sorted(cw.items())) if cw else "no warnings journaled"))
     ck = m["checks"]
     L.append("M7 checks — " + ("; ".join(f"{n}: " + ", ".join(f"{k} {v}" for k, v in sorted(c.items())) for n, c in sorted(ck.items())) if ck else "none")
              + f"; re-run with another argument within 10 min: {m['checks_rerun_other_arg_10min']}")
     L.append(f"M8 cost — CRASH {p.get('CRASH', 0)}, ERROR {p.get('ERROR', 0)}, UNKNOWN pushes {p.get('UNKNOWN', 0)} (warned, passed)")
     L.append("")
-    L.append("Controls and the retroactive baseline are in docs/PLAN-2026-10.md §4. n is the count shown; label claims as hypotheses while it is small.")
+    L.append("Retroactive baseline (before agent-ops): scripts/retro_baseline.py. n is the count shown; label claims as hypotheses while it is small.")
     return "\n".join(L)
 
 
@@ -308,7 +311,7 @@ def report(ops: AgentOps, since: str | None = "30d", until: str | None = None) -
     except ValueError as exc:
         raise AgentOpsError(str(exc)) from None
     rows = _rows(ops, bound, end)
-    window = (rows[0][2], rows[-1][2]) if rows else None       # rows carry the id first since 2026-10-20
+    window = (rows[0][2], rows[-1][2]) if rows else None       # rows carry the id first
     label = (since or "ever") + (f" until {until}" if until else "")
     out = render(measures(rows), label, window)
     try:                                                    # the release the hooks run vs this checkout

@@ -55,7 +55,7 @@ def test_fits_in_ram_is_ok(prom):
 
 
 def test_fits_only_with_swap_is_unknown(prom):
-    """The 08-02 shape: ~800 MB available and a 1.2 GB job."""
+    """The wedge shape: ~800 MB available and a 1.2 GB job."""
     code, out = run(prom[0], "1200M")
     assert code == 3 and "fits only by swapping 520 MB" in out, out
 

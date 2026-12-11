@@ -1,28 +1,27 @@
 #!/bin/bash
 # agent-ops-hook pre-push — marker used by `agent-ops install-hooks`; keep this line.
 # Push guard for a checkout that several sessions share: refuses a push that would ship another
-# session's commits. Source: ~/src/agent-ops-mcp/githooks/. Install per clone with
+# session's commits. Source: githooks/ in the agent-ops checkout. Install per clone with
 # `agent-ops install-hooks <repo>` (bakes in the install path), or copy it into a tracked
-# .githooks/ as botrepo, trader and infra do (byte-identical, next to pre-commit).
+# .githooks/ of the repo (byte-identical, next to pre-commit).
 #
-# 🚨 A `git push` sends EVERY local commit on the branch, not just yours. 2026-09-27: two
-# infra pushes shipped other sessions' commits, and trader's write_verdict.py
-# would have shipped five (fixed in 15530ff). The agent-ops lock can't see what a push
-# carries, and sessions without agent-ops never call check() — this hook covers every
-# session, script and person (agent-ops DOGFOOD idea 1).
+# 🚨 A `git push` sends EVERY local commit on the branch, not just yours. In one shared repo two
+# pushes shipped other sessions' commits on the same day, and a script that pushed by itself
+# would have shipped five. The agent-ops lock can't see what a push carries, and sessions
+# without agent-ops never call check() — this hook covers every session, script and person.
 #
 # Refuses ONLY when a commit is attributed to another running session (exit 1 of
 # unpushed_by_session.py). UNKNOWN, ENDED, a missing install or a git error warns and lets
 # the push through: a guess must never block work. Every result, overrides included, is
 # journaled as hook-<repo>-push, so "refusals vs overrides" can be counted.
-# The clean path: that session runs `agent-ops consent <sha>…` and the push reads CONSENTED (2026-10-09).
-# Its opposite, `agent-ops hold <sha>…` ("wait"), refuses while that session runs, override or not (2026-10-12).
+# The clean path: that session runs `agent-ops consent <sha>…` and the push reads CONSENTED.
+# Its opposite, `agent-ops hold <sha>…` ("wait"), refuses while that session runs, override or not.
 # Escape hatch, after asking that session: AGENT_OPS_ALLOW_PUSH='<why: who agreed, when>' git push —
-# the reason is journaled with the OVERRIDE. A bare `=1` is refused since 2026-10-08: 18 of the first
+# the reason is journaled with the OVERRIDE. A bare `=1` is refused: 18 of the first
 # 21 refusals were overridden, 12 of them within 40 s, so nobody was asked; a reason costs one line
 # and makes the journal say what the push relied on. `--no-verify` skips the hook and leaves no trace.
 # On a refusal the other session's (and any ENDED session's) commits are shown with `git show --stat`
-# inline, so looking at what would ship costs nothing (DOGFOOD, infra-ef 2026-10-05).
+# inline, so looking at what would ship costs nothing.
 set -u
 input=$(cat)                                                 # stdin is read twice when chained
 if [ -x "$0.local" ]; then                                   # a hook that was here first (install --chain)
@@ -41,7 +40,7 @@ AO=${AGENT_OPS_HOME:-$HOME/.local/share/agent-ops/current}   # a pinned release:
 # pinned copy (`agent-ops pin`), the checkout's uncommitted edits must never run here.
 export PYTHONPATH="$AO/src${PYTHONPATH:+:$PYTHONPATH}"
 # A check's verdict: exit 1 counts only with its closing `agent-ops-verdict: FAIL` line. A crash or a
-# syntax error also exits 1, and was reported as "another session's commits" (winbox review 2).
+# syntax error also exits 1, and was reported as "another session's commits".
 checked() {   # usage: out=$(…); rc=$?; checked  → sets rc (99 = crashed) and strips the verdict line
   local v; v=$(grep -x 'agent-ops-verdict: [A-Z]*' <<<"$out" | tail -1)
   out=$(grep -v '^agent-ops-verdict: ' <<<"$out")
@@ -64,7 +63,7 @@ show_commits() {   # usage: show_commits <tag-regex> <<<"$out" — git show --st
 }
 # $1 is a remote name, or the URL itself for `git push <url>`. For a URL, find the remote with that
 # URL; failing that, compare with every remote. `--remotes=<url>` matched nothing, so a new branch
-# listed the whole history, and a running peer's already-pushed commit was refused (WSL test 2026-09-30).
+# listed the whole history, and a running peer's already-pushed commit was refused.
 remote=$1
 if ! git remote | grep -qxF -- "$remote"; then
   remote=""
@@ -82,14 +81,14 @@ while read -r lref lsha rref rsha; do
   out=$("$PY" "$AO/scripts/unpushed_by_session.py" "$repo" "$base" "$lsha" 2>&1); rc=$?; checked
   case $rc in 0) verdict=OK ;; 1) verdict=FAIL ;; 3) verdict=UNKNOWN ;; 99) verdict="CRASH(push not checked)" ;; *) verdict="ERROR($rc)" ;; esac
   # Another session's commit that its own session consented to (`agent-ops consent <sha>`): the
-  # check passes and says so; journaled as CONSENTED so the trial can tell consent from an override.
+  # check passes and says so; journaled as CONSENTED so the report can tell consent from an override.
   if [ $rc = 0 ] && head -1 <<<"$out" | grep -qE ', [1-9][0-9]* consented'; then verdict=CONSENTED; fi
-  # A hold (`agent-ops hold`, 2026-10-12): the commit's own running session said "wait". An override
-  # doesn't lift it: winbox-a9 pushed over a peer's "wait, I'm asking my user" on its own user's word.
+  # A hold (`agent-ops hold`): the commit's own running session said "wait". An override doesn't
+  # lift it: a session once pushed over a peer's "wait, I'm asking my user" on its own user's word.
   held=""; [ $rc = 1 ] && head -1 <<<"$out" | grep -qE ', [1-9][0-9]* held' && held=1
   # The sessions the refusal named: an override's reason should name one of them (who agreed). It is
   # still self-reported, but a reason like "the commits were docs by dev" (the git author: every
-  # session commits as the same user) is then flagged in the journal (WSL review 2026-10-12).
+  # session commits as the same user) is then flagged in the journal.
   asked=$(grep -m1 '^Ask (SendMessage to): ' <<<"$out" | sed 's/^Ask (SendMessage to): //')
   flag=""
   if [ $rc = 1 ] && [ -n "$override_reason" ] && [ -n "$asked" ]; then
@@ -112,11 +111,15 @@ while read -r lref lsha rref rsha; do
       echo "pre-push: it lifts it itself (agent-ops consent <sha>, or agent-ops hold --release <sha>). Tell your user who you wait on." >&2
     else
       [ -n "${AGENT_OPS_ALLOW_PUSH:-}" ] && [ -z "$override_reason" ] && echo "pre-push: AGENT_OPS_ALLOW_PUSH=1 is no longer enough — give the reason." >&2
-      echo "pre-push: ask the session(s) named above (SendMessage) whether those commits are finished and OK to push." >&2
-      echo "pre-push: only THEIR yes counts. The git author is not consent: every session commits as the same user." >&2
-      echo "pre-push: a peer's \"wait\" holds even if your own user says push: tell your user who you wait on." >&2
-      echo "pre-push: clean path: they run \`agent-ops consent <sha>\`, then push again (CONSENTED)." >&2
-      echo "pre-push: if they agreed but can't run it: AGENT_OPS_ALLOW_PUSH='<session> agreed <HH:MM>' git push  (journaled)" >&2
+      if [ -n "$asked" ]; then
+        echo "pre-push: ask the session(s) named above (SendMessage) whether those commits are finished and OK to push." >&2
+        echo "pre-push: only THEIR yes counts. The git author is not consent: every session commits as the same user." >&2
+        echo "pre-push: a peer's \"wait\" holds even if your own user says push: tell your user who you wait on." >&2
+        echo "pre-push: clean path: they run \`agent-ops consent <sha>\`, then push again (CONSENTED)." >&2
+        echo "pre-push: if they agreed but can't run it: AGENT_OPS_ALLOW_PUSH='<session> agreed <HH:MM>' git push  (journaled)" >&2
+      else   # only MARKED NOT TO PUSH commits: no session to ask, the script said who decides
+        echo "pre-push: no running session to ask: the MARKED line above says what to do (your user decides)." >&2
+      fi
     fi
     worst=1
   elif [ $rc = 1 ]; then

@@ -43,12 +43,12 @@ def ops(tmp_path):
 
 
 def test_the_stamped_session_can_consent_and_it_is_journaled(repo, ops):
-    sha = stamped(repo, "b", "sess-b", "infra-81/16125")
-    lines = consent(ops, str(repo), [sha[:7]], "infra-81/16125", note="finished, push it", caller_sid="sess-b")
+    sha = stamped(repo, "b", "sess-b", "session-81/16125")
+    lines = consent(ops, str(repo), [sha[:7]], "session-81/16125", note="finished, push it", caller_sid="sess-b")
     assert lines == [f"consented {sha[:7]}  docs: b"]
-    assert ops.consents_for([sha])[sha]["owner"] == "infra-81/16125"
+    assert ops.consents_for([sha])[sha]["owner"] == "session-81/16125"
     [j] = ops.journal("consent")
-    assert j["owner"] == "infra-81/16125" and sha[:7] in j["note"] and "finished, push it" in j["note"]
+    assert j["owner"] == "session-81/16125" and sha[:7] in j["note"] and "finished, push it" in j["note"]
 
 
 def test_matching_by_session_id_alone_is_enough(repo, ops):
@@ -59,13 +59,13 @@ def test_matching_by_session_id_alone_is_enough(repo, ops):
 
 
 def test_the_identity_flag_is_not_proof(repo, ops):
-    """infra-7b 2026-10-09 (verified): `--owner <the trailer's name/pid>` minted a consent for a peer's
+    """`--owner <the trailer's name/pid>` minted a consent for a peer's
     commit. The sessionId is the only thing the caller can't choose."""
-    sha = stamped(repo, "b", "sess-b", "botrepo-zz/4242")
+    sha = stamped(repo, "b", "sess-b", "peer-zz/4242")
     with pytest.raises(AgentOpsError, match="not by this session"):
-        consent(ops, str(repo), [sha], "botrepo-zz/4242", caller_sid="sess-a")
+        consent(ops, str(repo), [sha], "peer-zz/4242", caller_sid="sess-a")
     with pytest.raises(AgentOpsError, match="no Claude session id"):
-        consent(ops, str(repo), [sha], "botrepo-zz/4242", caller_sid=None if False else "")
+        consent(ops, str(repo), [sha], "peer-zz/4242", caller_sid=None if False else "")
     assert ops.consents_for([sha]) == {}
 
 

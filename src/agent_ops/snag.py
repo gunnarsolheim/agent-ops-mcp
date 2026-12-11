@@ -1,12 +1,12 @@
-"""`agent-ops snag "<text>"` — append a dogfood snag, refusing a duplicate.
+"""`agent-ops snag "<text>"` — append a snag (a problem noted while using the tool), refusing a duplicate.
 
-2026-10-08: a session logged `claim --until 10m refused` as new while snag 9
-(09-30) already held it, and found out by grep minutes later, after the file
-had it. The "already known?" question has a memory note and was still missed,
-so this is the mechanical form: the words of the new snag are searched in the
-log first; a line that shares enough of them is shown and the append is
-refused (exit 1) unless the caller names it as a repeat (`--repeat 9`), which
-is then written into the entry.
+A session once logged `claim --until 10m refused` as new although an earlier
+entry already held it, and only found out by grep minutes later, after the
+file had it. A written reminder to check first was not enough, so this is the
+mechanical form: the words of the new snag are searched in the log first; a
+line that shares enough of them is shown and the append is refused (exit 1)
+unless the caller names it as a repeat (`--repeat 9`), which is then written
+into the entry.
 """
 from __future__ import annotations
 
@@ -49,9 +49,9 @@ def find_similar(text: str, log: str, min_shared: int = 3, min_frac: float = 0.4
 
     Two bars, both required: at least min_shared distinctive words in common,
     AND those words are at least min_frac of the SHORTER side's distinctive
-    words. The count alone false-positived on 10-08: a 20-word snag shared
+    words. The count alone gave false positives: a 20-word snag shared
     "every", "fixed", "none" with ten unrelated 40-150-word entries (15-20 %),
-    while the real duplicate (snag 9) shared 57-86 %.
+    while the real duplicate shared 57-86 %.
     """
     want = set(words(text))
     if len(want) < min_shared:

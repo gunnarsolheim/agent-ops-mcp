@@ -2,8 +2,8 @@
 """Which Claude session made each commit a push would ship?
 
 In a checkout that several sessions share, `git push` sends every local
-commit, not just yours: on 2026-09-27 one push in infra shipped two
-other sessions' commits. A lock can't see that, so this is a check to run
+commit, not just yours: one push in a shared repo shipped two other
+sessions' commits. A lock can't see that, so this is a check to run
 before pushing (register it in checks.toml; see docs/checks.example.toml).
 
     unpushed_by_session.py <repo> [<upstream> [<tip>]]   (defaults: @{upstream}, HEAD)
@@ -17,7 +17,7 @@ Runs with any python3 ≥ 3.11: it puts this repo's src/ on the path itself.
 Attribution, strongest first: the commit's own `Agent-Session: <sessionId>
 <name/pid>` trailer, stamped by githooks/prepare-commit-msg (exact, survives
 rebase, and works for a commit chained into the same shell command as this
-check — DOGFOOD snag 8). Without one, a commit belongs to the session whose transcript
+check). Without one, a commit belongs to the session whose transcript
 (~/.claude/projects/**/*.jsonl) shows git's own commit output for it,
 "[main 1a2b3c4] subject", inside a tool result — or, since sessions often
 commit with -q, a `git commit` command containing the commit's subject.
@@ -29,7 +29,8 @@ current conversation doesn't know its commits.
 Exit codes (so the check reads right with unknown_exit_codes = [3]):
   0  nothing to push, or every commit is the caller's, or the
      rest were consented by their own session (`agent-ops consent`) → OK
-  1  at least one commit is another RUNNING session's        → FAIL
+  1  at least one commit is another RUNNING session's, or an
+     ENDED session's whose message says "Not pushed:" / "do not push." → FAIL
   3  some commit (or the caller) can't be attributed, or is an
      ENDED session's — nobody left to ask, so look and decide → UNKNOWN
   2  git itself failed (not a repo, no upstream)              → FAIL
@@ -67,7 +68,7 @@ def live_sessions() -> dict[str, str]:
     """sessionId → name, for sessions registered in ~/.claude/sessions whose
     process still runs. A file left by a crashed or killed session used to
     count as running, so its commits read OTHER and pre-push refused with
-    nobody to ask (review 2026-09-30). Now its pid must be alive with the
+    nobody to ask. Now its pid must be alive with the
     registered start time (identity.holder_state); "unknown" (e.g. /proc
     unreadable) still counts as running, which errs on the refusing side."""
     out = {}
@@ -87,7 +88,7 @@ def caller_session() -> str | None:
     """The calling session, from the registry first: after /clear a Claude
     process starts a new session, and its registry file follows, but an MCP
     server started before keeps the old CLAUDE_CODE_SESSION_ID in its env
-    (seen 2026-09-27). The env var is only the fallback."""
+    (seen in practice). The env var is only the fallback."""
     sock = os.environ.get("CLAUDE_CODE_MESSAGING_SOCKET")
     if sock:
         pid = os.path.basename(sock).removesuffix(".sock")
@@ -207,7 +208,7 @@ def main(argv: list[str]) -> int:
     tip = argv[3] if len(argv) > 3 else "HEAD"
     fmt = f"--format=%H%x09%ct%x09%ad%x09%(trailers:key={TRAILER_KEY},valueonly,separator=%x1f)%x09%s"
     by_remotes = upstream == "--remotes" or upstream.startswith("--remotes=")
-    # pre-push hands us the remote's tip even when this clone never fetched it (winbox review 3):
+    # pre-push hands us the remote's tip even when this clone never fetched it:
     # say so instead of git's "Invalid revision range". Still ERROR: git rejects the push itself.
     if not by_remotes and subprocess.run(["git", "-C", repo, "cat-file", "-e", f"{upstream}^{{commit}}"],
                                          capture_output=True).returncode != 0:
@@ -246,7 +247,7 @@ def main(argv: list[str]) -> int:
 
     consents = consented_for([c[0] for c in commits])
     holds = held_for([c[0] for c in commits])
-    mine = others = ended = unknown = consented = held = 0
+    mine = others = ended = unknown = consented = held = marked = 0
     ask: list[str] = []                                   # sessions to ask, in commit order
     lines, tags = [], []
     for full, _ct, date, _trailer, subject in commits:
@@ -255,14 +256,14 @@ def main(argv: list[str]) -> int:
         if len(sids) == 1 and me in sids:
             tag, mine = "yours", mine + 1
         elif h and h["sid"] in live:
-            # Its own session asked to wait (`agent-ops hold`, 2026-10-12): refused, and an
+            # Its own session asked to wait (`agent-ops hold`): refused, and an
             # override doesn't lift it (pre-push reads ", N held"). Its consent or release does.
             tag, held, others = (f"HELD: {who(h['sid'])} at {h['at'][11:16]}Z" + (f" ({h['note'][:40]})" if h["note"] else ""),
                                  held + 1, others + 1)
             ask.append(who(h["sid"]))
         elif len(sids) == 1 and me and full in consents:
             # The commit's own session recorded a yes (`agent-ops consent`): not a veto,
-            # and the journal says who agreed and when, in their words (2026-10-09).
+            # and the journal says who agreed and when, in their words.
             c = consents[full]
             tag, consented = f"CONSENTED: {c['owner']} at {c['at'][11:16]}Z", consented + 1
         elif len(sids) == 1 and not me:
@@ -271,8 +272,15 @@ def main(argv: list[str]) -> int:
         elif len(sids) == 1 and next(iter(sids)) in live:
             tag, others = f"OTHER: {who(next(iter(sids)))}", others + 1
             ask.append(who(next(iter(sids))))
+        elif len(sids) == 1 and marked_not_to_push(repo, full):
+            # A web app's commit whose own message said "Not pushed: a push to main deploys"
+            # reached prod with a later push (that clone had no hooks then). An ended session's
+            # written "don't push" is the only word left from it: refuse, and the override must say
+            # who agreed (normally the user).
+            # Counted with the ended sessions' commits (it is one), refused all the same.
+            tag, marked, ended = f"ENDED, MARKED NOT TO PUSH: {who(next(iter(sids)))}", marked + 1, ended + 1
         elif len(sids) == 1:
-            # 2026-09-30: botrepo held 4 such commits a day old. Refusing on them would
+            # One repo held 4 such commits a day old. Refusing on them would
             # block every later push with nobody to ask; they need a look, not a veto.
             tag, ended = f"ENDED: {who(next(iter(sids)))}", ended + 1
             if h:
@@ -287,11 +295,17 @@ def main(argv: list[str]) -> int:
     caller = f"you = {who(me)}" if me else "caller session UNKNOWN (no CLAUDE_CODE_SESSION_ID / socket)"
     print(f"{len(commits)} commit(s) would be pushed — {mine} yours, {others} other running sessions', "
           f"{ended} ended sessions', {unknown} unattributed"
-          + (f", {consented} consented" if consented else "") + (f", {held} held" if held else "") + f"; {caller}")
+          + (f", {consented} consented" if consented else "") + (f", {held} held" if held else "")
+          + (f", {marked} marked not to push" if marked else "") + f"; {caller}")
     print("\n".join(lines))
-    if others:
-        print("A push ships them all. Ask their session first (a pushed <hash>:main also ships every commit before it).")
-        print("Ask (SendMessage to): " + ", ".join(dict.fromkeys(ask)))
+    if others or marked:
+        if others:
+            print("A push ships them all. Ask their session first (a pushed <hash>:main also ships every commit before it).")
+        if ask:
+            print("Ask (SendMessage to): " + ", ".join(dict.fromkeys(ask)))
+        if marked:
+            print("MARKED NOT TO PUSH = its message says it must not ship yet, and its session is gone: nobody "
+                  "can consent for it. Ask your user; if they agree: AGENT_OPS_ALLOW_PUSH='user agreed <HH:MM>' git push")
         print(own_only_hint(repo, commits, tags))
         if held:
             print("HELD = its session asked to wait (`agent-ops hold`). An override does not lift it: "
@@ -302,6 +316,18 @@ def main(argv: list[str]) -> int:
     if unknown or ended or not me:
         return 3
     return 0
+
+
+# "Not pushed: …", "do not push.", "don't push (…)": the phrase followed by punctuation, so prose like
+# "commits that were not pushed by" does not count.
+NOT_TO_PUSH = re.compile(r"(?i)\b(?:do not push|don'?t push|not pushed(?: yet)?)\s*[:.;(—–-]")
+
+
+def marked_not_to_push(repo: str, sha: str) -> bool:
+    try:
+        return bool(NOT_TO_PUSH.search(git(repo, "log", "-1", "--format=%B", sha)))
+    except subprocess.CalledProcessError:
+        return False
 
 
 def upstream_of(repo: str) -> tuple[str, str]:
@@ -317,11 +343,11 @@ def upstream_of(repo: str) -> tuple[str, str]:
 
 
 def own_only_hint(repo: str, commits, tags: list[str]) -> str:
-    """The third way out of a refusal (report.py counts it since 2026-10-20): push only the commits that
+    """The third way out of a refusal (report.py counts it): push only the commits that
     are yours or consented, when they all come BEFORE the first one that is not. `git push <sha>:<ref>`
     ships every commit up to <sha>, so an ENDED or UNKNOWN commit before yours rules it out as much as a
-    peer's (dashboard session 2026-11-03: the refusal never offered it). The remote and branch come from
-    the current branch's upstream, never a hard-coded `main`: agent-ops-mcp pushes to master."""
+    peer's (the refusal used to not offer it). The remote and branch come from the current
+    branch's upstream, never a hard-coded `main`: some repos push to master."""
     ok = [t == "yours" or t.startswith("CONSENTED") for t in tags]
     n = ok.index(False)                                    # called only with a peer's commit in the range
     blocker = f"{commits[n][0][:7]} ({tags[n]})"
@@ -343,8 +369,8 @@ def run_checked(fn, argv) -> int:
     """Run a check's main and end its output with one machine-readable line,
     `agent-ops-verdict: OK|FAIL|ERROR|UNKNOWN`. The hooks refuse or warn only on
     exit 1 *with* `agent-ops-verdict: FAIL`: an uncaught exception or a syntax
-    error also exits 1, and was reported as "another session's commits"
-    (winbox review 2, 2026-09-30). A syntax error never reaches this code,
+    error also exits 1, and was reported as "another session's commits".
+    A syntax error never reaches this code,
     so the missing line is what the hooks rely on. A runtime crash here reads
     UNKNOWN (3)."""
     try:

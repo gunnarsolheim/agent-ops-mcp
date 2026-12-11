@@ -29,10 +29,10 @@ def resolve_owner() -> tuple[str, str]:
 
 
 def _session_name(pid: str, sock: str) -> str | None:
-    """The name other sessions see for this one (ListAgents: "notes-b2"),
+    """The name other sessions see for this one (ListAgents: "session-b2"),
     from Claude Code's session registry, ~/.claude/sessions/<pid>.json.
     Before, the identity was the bare socket number, so a refusal said
-    "held by 130939" and nobody knew who to ask (DOGFOOD.md snag 4).
+    "held by 130939" and nobody knew who to ask.
 
     Trusted only when the file's messagingSocketPath is exactly this socket
     (a reused pid must not lend its name). Anything unreadable → None, and
@@ -64,7 +64,7 @@ def holder_state(owner: str) -> str:
 
     A number that cannot be a pid at all (above /proc/sys/kernel/pid_max, e.g.
     a hand-picked "4242424") is "unknown", not "gone": its absence from /proc
-    says nothing (review 2026-09-30). Remaining limit: a hand-picked
+    says nothing. Remaining limit: a hand-picked
     "<word>/<pid>" whose pid has exited still reads "gone"; it is shaped
     exactly like a session identity. GONE never frees a claim, it only
     points at force, so the cost of that is a misleading hint.

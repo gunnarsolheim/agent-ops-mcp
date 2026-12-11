@@ -1,6 +1,5 @@
 import sqlite3
 import threading
-import time
 
 import pytest
 
@@ -23,17 +22,17 @@ def ops(tmp_path):
 
 
 def test_claim_then_status(ops):
-    row = ops.claim("cryptowin", "sess-a", why="R7 driver", until="+45m")
+    row = ops.claim("console-a", "sess-a", why="R7 driver", until="+45m")
     assert row.owner == "sess-a"
-    [status_row] = ops.status("cryptowin")
+    [status_row] = ops.status("console-a")
     assert status_row.owner == "sess-a"
     assert not status_row.expired
 
 
 def test_claim_refuses_when_held(ops):
-    ops.claim("cryptowin", "sess-a", why="driving", until="+45m")
+    ops.claim("console-a", "sess-a", why="driving", until="+45m")
     with pytest.raises(AlreadyClaimed):
-        ops.claim("cryptowin", "sess-b", why="also driving", until="+45m")
+        ops.claim("console-a", "sess-b", why="also driving", until="+45m")
 
 
 def test_claim_open_ended_allowed_but_not_default(ops):
@@ -101,7 +100,7 @@ def test_journal_is_append_only_and_records_claim_and_force_release(ops):
 
 
 def test_concurrent_claim_only_one_winner(tmp_path):
-    """The 2026-09-18 race: two callers pass the "is it claimed" check in
+    """The check-then-write race: two callers pass the "is it claimed" check in
     the same instant. Exactly one must win; the loser must get a clean
     refusal, never a silently overwritten claim."""
     db_path = tmp_path / "race.db"
@@ -111,7 +110,7 @@ def test_concurrent_claim_only_one_winner(tmp_path):
     def attempt(name):
         ops = AgentOps(db_path)
         try:
-            ops.claim("cryptowin", name, why="race", until="+10m")
+            ops.claim("console-a", name, why="race", until="+10m")
             winners.append(name)
         except AlreadyClaimed:
             errors.append(name)
@@ -213,7 +212,7 @@ def test_agent_ops_db_env_overrides_default(tmp_path, monkeypatch):
 
 
 def test_refusal_carries_deadline_and_reason(ops):
-    """Before (DOGFOOD.md snag 2): the refusal said only "already claimed by
+    """Before: the refusal said only "already claimed by
     sess-a.", so the agent needed a separate status() call to decide whether
     to wait or ask. It now carries what status() shows."""
     ops.claim("box", "sess-a", why="driving the console", until="+30m")
@@ -250,7 +249,7 @@ def _notes(ops, resource):
 
 
 def test_refused_attempts_are_journaled(ops):
-    """Before (DOGFOOD.md snag 6): a refused claim/renew/release left no
+    """Before: a refused claim/renew/release left no
     trace, so the holder could not see who wanted the resource meanwhile."""
     ops.claim("box", "sess-a", why="deploying v2", until="+20m")
     with pytest.raises(AlreadyClaimed):
@@ -314,7 +313,7 @@ def test_holder_gone_is_shown_but_never_free(ops, monkeypatch):
 
 
 def test_a_deadline_in_the_past_is_refused_not_born_expired(ops):
-    """Review 2026-09-30: a past ISO deadline was accepted and the claim started EXPIRED."""
+    """A past ISO deadline once was accepted and the claim started EXPIRED."""
     for until in ("2020-01-01T00:00:00+00:00", "+0m"):
         with pytest.raises(AgentOpsError, match="not in the future"):
             ops.claim("past", "sess-a", why="x", until=until)
@@ -322,7 +321,7 @@ def test_a_deadline_in_the_past_is_refused_not_born_expired(ops):
 
 
 def test_an_absurd_deadline_is_a_refusal_not_a_crash(ops):
-    """Review 2026-09-30: '+99999999999h' raised OverflowError past the ValueError handling."""
+    """'+99999999999h' once raised OverflowError past the ValueError handling."""
     with pytest.raises(AgentOpsError, match="too far"):
         ops.claim("far", "sess-a", why="x", until="+99999999999h")
 
@@ -331,18 +330,18 @@ def test_notes_open_close_and_journal(tmp_path):
     from agent_ops.lib import AgentOps, AgentOpsError
     ops = AgentOps(tmp_path / "n.db")
     try:
-        nid = ops.add_note("agent-ops-mcp", "notes-d8/1", "WSL review: open items in DOGFOOD")
+        nid = ops.add_note("agent-ops-mcp", "session-d8/1", "peer notes: open items")
         ops.add_note("notes", "x/1", "other repo")
         assert [n["id"] for n in ops.open_notes("agent-ops-mcp")] == [nid]
         assert len(ops.open_notes()) == 2
-        ops.close_note(nid, "infra-6a/2")
+        ops.close_note(nid, "session-6a/2")
         assert ops.open_notes("agent-ops-mcp") == []
         with pytest.raises(AgentOpsError, match="already marked done"):
             ops.close_note(nid, "y/1")
         with pytest.raises(AgentOpsError, match="no note #99"):
             ops.close_note(99, "y/1")
         notes = [j["note"] for j in ops.journal("note")]
-        assert notes[0].startswith(f"#{nid} for agent-ops-mcp: WSL review") and notes[-1] == f"#{nid} for agent-ops-mcp: done"
+        assert notes[0].startswith(f"#{nid} for agent-ops-mcp: peer notes") and notes[-1] == f"#{nid} for agent-ops-mcp: done"
     finally:
         ops.close()
 
@@ -363,7 +362,7 @@ def test_a_hold_and_a_consent_replace_each_other(tmp_path):
 
 
 def test_expired_claim_is_flagged_stale_after_an_hour(ops, tmp_path):
-    """WSL review 2026-10-28: a claim sat 15.5 h past its deadline unnoticed. Expired is never free;
+    """A claim was seen sitting 15.5 h past its deadline unnoticed. Expired is never free;
     STALE (> 1 h overdue) additionally says to ask the holder."""
     ops.claim("late", "sess-a", why="build", until="+1m")
     expire(tmp_path, "late")                       # ~59 min overdue: expired, not yet stale
@@ -383,3 +382,30 @@ def test_live_and_open_ended_claims_are_never_stale(ops):
     for r in ("live", "open"):
         [row] = ops.status(r)
         assert not row.stale and row.overdue_min is None
+
+
+# ── a running session refused by its OWN expired claim (3 of the first 10 claim refusals seen) ──
+def test_own_claim_reclaimed_in_place_expired_or_not(ops, monkeypatch):
+    import agent_ops.lib as lib
+    monkeypatch.setattr(lib, "holder_state", lambda owner: "alive")
+    ops.claim("console-a", "session-b2/4242", why="first", until="+45m")
+    ops._conn.execute("UPDATE locks SET until_epoch = until_epoch - 7200 WHERE resource = 'console-a'")
+    assert ops.status("console-a")[0].expired
+    row = ops.claim("console-a", "session-b2/4242", why="second", until="+30m")
+    assert row.owner == "session-b2/4242" and row.why == "second" and not row.expired
+    notes = [r["note"] for r in ops.journal("console-a")]
+    assert any(n.startswith("re-claimed own claim (was EXPIRED") for n in notes), notes
+    assert not any(n.startswith("REFUSED") for n in notes), notes
+    row = ops.claim("console-a", "session-b2/4242", why="third", until="+10m")   # not expired: same path
+    assert row.why == "third" and any("re-claimed own claim (was held" in r["note"] for r in ops.journal("console-a"))
+    with pytest.raises(AlreadyClaimed):                                        # another owner: still refused
+        ops.claim("console-a", "sess-b/9999", why="mine?", until="+45m")
+
+
+def test_shared_or_handpicked_owner_is_still_refused_by_its_own_claim(ops, monkeypatch):
+    """The Unix user, or an --owner name, may be a different session: no silent take-over."""
+    import agent_ops.lib as lib
+    monkeypatch.setattr(lib, "holder_state", lambda owner: "unknown")
+    ops.claim("console-a", "claude", why="first", until="+45m")
+    with pytest.raises(AlreadyClaimed):
+        ops.claim("console-a", "claude", why="second", until="+45m")

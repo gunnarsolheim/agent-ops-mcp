@@ -1,7 +1,7 @@
 """`agent-ops install-hooks <repo>`: put the push guard and the session stamp
 into one clone, the way git will actually run them.
 
-Why an installer (review from a WSL box, 2026-09-30): copying githooks/ by
+Why an installer: copying githooks/ by
 hand into a tracked .githooks/ with core.hooksPath changes every clone of the
 repo, including a colleague's. It also silently overwrites any hook already
 there, and it keeps the `$HOME/src/agent-ops-mcp` default, which is wrong on
@@ -16,14 +16,14 @@ What it does:
 - Writes pre-push and prepare-commit-msg from this checkout's githooks/, with
   this checkout's absolute path baked in as the AGENT_OPS_HOME default — except
   with `--tracked`, where the shared hooks keep the `$HOME/.local/share/agent-ops/current`
-  default (2026-12-07); `--home` then only serves this install's checks.
+  default; `--home` then only serves this install's checks.
 - An existing hook that isn't ours (no "agent-ops-hook" marker) is never
   overwritten: refuse, or with `--chain` move it to <name>.local, which our
   hook runs first (a failure there still stops the commit or push).
 - `--trailer full|id|off` sets `git config agentops.trailer` for this clone.
 - Verifies: the venv imports agent_ops, and git resolves the hooks we wrote.
 
-Pinned (winbox review 2, 2026-09-30): hooks used to run this checkout's live
+Pinned: hooks used to run this checkout's live
 working tree, so a `git pull` here, or a half-edited script, changed what every
 repo's hooks ran at once. Together with a crash reading as a refusal, one bad
 edit could block pushes everywhere. Now `install-hooks` bakes in
@@ -37,7 +37,7 @@ src first, no editable install), so `current/.venv/bin/python -m agent_ops.cli`,
 the hooks' PYTHONPATH. Old releases stay on
 disk: `agent-ops pin <old sha>` rolls back.
 
-Visible moves (winbox review 3): `current` is per user, so one `pin` moves the hooks of every
+Visible moves: `current` is per user, so one `pin` moves the hooks of every
 clone on the machine at once. install-hooks records each clone it points at `current` in
 ~/.local/share/agent-ops/clones; pin lists the ones whose hooks still bake in `current`, and the
 CLI journals the move as agent-ops-pin.
@@ -50,6 +50,7 @@ import re
 import shutil
 import subprocess
 import tarfile
+import tempfile
 from pathlib import Path
 
 HOOKS = ("pre-push", "prepare-commit-msg")
@@ -70,12 +71,27 @@ def _clones_file() -> Path:
     return live_root() / "clones"
 
 
-def _remember_clone(top: Path) -> None:
+def _is_scratch(top: Path) -> bool:
+    """A clone under the temp dir while the live root is not: a test clone, gone tomorrow
+    (a deleted scratch clone used to stay on the list, and doctor WARNed about it)."""
+    tmp = Path(tempfile.gettempdir()).resolve()
+    return Path(top).resolve().is_relative_to(tmp) and not live_root().resolve().is_relative_to(tmp)
+
+
+def _remember_clone(top: Path) -> bool:
+    """Record a clone for `pin` and `doctor`; False for a scratch clone (not recorded).
+    Folders that are gone are dropped from the list on the way."""
+    if _is_scratch(top):
+        return False
     f = _clones_file()
     known = f.read_text().splitlines() if f.exists() else []
-    if str(top) not in known:
+    keep = [k for k in known if k and Path(k).is_dir()]
+    if str(top) not in keep:
+        keep.append(str(top))
+    if keep != known:
         f.parent.mkdir(parents=True, exist_ok=True)
-        f.write_text("".join(f"{k}\n" for k in [*known, str(top)]))
+        f.write_text("".join(f"{k}\n" for k in keep))
+    return True
 
 
 def clones_on_current() -> list[str]:
@@ -91,7 +107,7 @@ def clones_on_current() -> list[str]:
         hooks = Path(p.stdout.strip())
         hooks = hooks if hooks.is_absolute() else Path(top) / hooks
         try:
-            if any(l in (hooks / h).read_text(errors="replace") for h in HOOKS for l in lines):
+            if any(line in (hooks / h).read_text(errors="replace") for h in HOOKS for line in lines):
                 out.append(top)
         except OSError:
             continue
@@ -107,7 +123,19 @@ def hook_body_differs(installed: str, release: str) -> int:
     import difflib
     a = _AO_LINE.sub("AO=", installed).splitlines()
     b = _AO_LINE.sub("AO=", release).splitlines()
-    return sum(1 for l in difflib.ndiff(a, b) if l[:1] in "+-")
+    return sum(1 for d in difflib.ndiff(a, b) if d[:1] in "+-")
+
+
+def _code_lines(text: str) -> list[str]:
+    """The hook without full-line comments and blank lines (a trailing comment after code stays code)."""
+    return [line for line in _AO_LINE.sub("AO=", text).splitlines() if line.strip() and not line.lstrip().startswith("#")]
+
+
+def hook_code_differs(installed: str, release: str) -> int:
+    """Like hook_body_differs, but full-line comments and blank lines don't count (a commit that only
+    renamed things in comments turned `doctor` all-WARN and made `pin` ask for a re-install everywhere)."""
+    import difflib
+    return sum(1 for d in difflib.ndiff(_code_lines(installed), _code_lines(release)) if d[:1] in "+-")
 
 
 def _hooks_dir(top: str | Path) -> Path | None:
@@ -118,9 +146,9 @@ def _hooks_dir(top: str | Path) -> Path | None:
     return hooks if hooks.is_absolute() else Path(top) / hooks
 
 
-def hook_bodies_vs_release(top: str | Path, release: Path) -> list[tuple[str, int | None]]:
+def hook_bodies_vs_release(top: str | Path, release: Path, *, code_only: bool = False) -> list[tuple[str, int | None]]:
     """(hook name, diff lines or None when unreadable) for each installed hook of one clone against
-    `release/githooks/<name>`. 2026-10-19: 4 clones ran an 85-line pre-v2 pre-push for 6 days while
+    `release/githooks/<name>`. Once, 4 clones ran an 85-line pre-v2 pre-push for 6 days while
     `doctor` said all 7 ran `current` — it checked which release the hook pointed at, not the body."""
     hooks = _hooks_dir(top)
     out = []
@@ -131,7 +159,8 @@ def hook_bodies_vs_release(top: str | Path, release: Path) -> list[tuple[str, in
         except OSError:
             out.append((name, None))
             continue
-        out.append((name, None if installed is None else hook_body_differs(installed, rel)))
+        differs = hook_code_differs if code_only else hook_body_differs
+        out.append((name, None if installed is None else differs(installed, rel)))
     return out
 
 
@@ -164,7 +193,7 @@ def _release_venv(rel: Path, root: Path) -> None:
     rel/src first and then the checkout venv's site-packages (the dependencies), and console scripts whose
     shebang is this venv's python. No editable install, so nothing in it resolves to the checkout.
 
-    2026-10-13: the release used to share the checkout's venv through a symlink, and that venv's editable
+    The release used to share the checkout's venv through a symlink, and that venv's editable
     .pth points at the checkout's src; `current/.venv/bin/agent-ops` (and an .mcp.json launching
     `agent-ops-mcp` from it) therefore ran the checkout, and only the hooks' PYTHONPATH form was pinned."""
     src_venv = root / ".venv"
@@ -191,11 +220,49 @@ def _release_venv(rel: Path, root: Path) -> None:
         script.chmod(0o755)
 
 
-def pin(ref: str = "HEAD", root: Path | None = None) -> list[str]:
-    """Export `ref` of this checkout as a release, smoke-test it, then point `current` at it."""
-    root = root or checkout_root()
+def _pinned_name() -> str | None:
+    cur = current()
+    return Path(os.readlink(cur)).name if cur.is_symlink() else None
+
+
+def _pin_guard(root: Path, sha: str, old: str | None, *, expect: str | None, rollback: bool) -> None:
+    """Refuse a pin that would undo someone else's (two sessions once pinned within a minute and
+    the second, tested from an older message, rolled the first back). A pin may move `current` forward to a
+    commit that contains it; anything else (an older commit, a sideways one, a release this checkout does not
+    know) takes --rollback. --from <sha> refuses when `current` is not the release the caller last read."""
+    if expect is not None and (old is None or not (old.startswith(expect) or expect.startswith(old))):
+        raise PinRaceError(f"--from {expect}: `current` is {old or 'not pinned'} — someone pinned since you "
+                           "read it; read the agent-ops-pin journal, then pin again")
+    if old is None or rollback or sha.startswith(old):
+        return
+    known = subprocess.run(["git", "-C", str(root), "rev-parse", "--verify", "-q", f"{old}^{{commit}}"],
+                           capture_output=True, text=True)
+    if known.returncode != 0:
+        raise PinRaceError(f"`current` is {old}, which this checkout does not have (another clone's pin?): "
+                           f"pinning {sha[:12]} would replace it with something that may not contain it. "
+                           "Fetch, or pass --rollback if replacing it is meant")
+    contains = subprocess.run(["git", "-C", str(root), "merge-base", "--is-ancestor", old, sha]).returncode == 0
+    if not contains:
+        missing = _git(root, "rev-list", "--count", f"{sha}..{old}")
+        raise PinRaceError(f"`current` is {old}; {sha[:12]} does not contain it ({missing} commit(s) of the "
+                           "pinned release would be dropped). If someone pinned after you looked, pin their "
+                           "release or a descendant; for a deliberate roll back pass --rollback")
+
+
+def pin(ref: str = "HEAD", root: Path | None = None, *, expect: str | None = None,
+        rollback: bool = False) -> list[str]:
+    """Export `ref` of this checkout as a release, smoke-test it, then point `current` at it.
+    Refuses (PinRaceError) to drop commits of the pinned release unless rollback; see _pin_guard."""
+    via = None
+    if root is None:
+        try:
+            root = checkout_root()
+        except InstallError:                 # run from `current`: use the checkout
+            root = via = checkout_or_recorded_clone()
     sha = _git(root, "rev-parse", "--verify", f"{ref}^{{commit}}")
     subject = _git(root, "log", "-1", "--format=%s", sha)
+    seen = _pinned_name()
+    _pin_guard(root, sha, seen, expect=expect, rollback=rollback)     # before the build: fail fast
     if not (root / ".venv" / "bin" / "python").exists():
         raise InstallError(f"{root}/.venv missing: create it first (python3 -m venv .venv && .venv/bin/pip install -e .)")
     rel = live_root() / "releases" / sha[:12]
@@ -214,32 +281,44 @@ def pin(ref: str = "HEAD", root: Path | None = None) -> list[str]:
             shutil.rmtree(rel, ignore_errors=True)
             raise
     else:
-        if (rel / ".venv").is_symlink():   # a release exported before 2026-10-13 shared the checkout venv
+        if (rel / ".venv").is_symlink():   # a release exported by an older version shared the checkout venv
             _release_venv(rel, root)
         _smoke(rel)
     cur = current()
-    old = Path(os.readlink(cur)).name if cur.is_symlink() else None
-    link = cur.with_name(".current.tmp")
-    if link.is_symlink() or link.exists():
-        link.unlink()
-    link.symlink_to(rel)
-    os.replace(link, cur)                                     # atomic: a hook sees the old or the new release
+    import fcntl
+    with open(live_root() / ".pin.lock", "w") as lock:        # read-compare-switch as one step between pins
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        old = _pinned_name()
+        if old != seen:                                       # someone pinned while this one built/smoke-tested
+            raise PinRaceError(f"`current` moved from {seen} to {old} while this pin was building; "
+                               "nothing switched. Read the agent-ops-pin journal, then pin again")
+        link = cur.with_name(".current.tmp")
+        if link.is_symlink() or link.exists():
+            link.unlink()
+        link.symlink_to(rel)
+        os.replace(link, cur)                                 # atomic: a hook sees the old or the new release
     users = clones_on_current()
-    out = [f"pinned {cur} → {sha[:12]} ({subject})" + (f", was {old}" if old and old != sha[:12] else ""),
+    out = [f"pinned {cur} → {sha[:12]} ({subject})" + (f", was {old}" if old and old != sha[:12] else "")
+           + (f"; ref resolved in the checkout {via} (run from a release)" if via else ""),
            f"this moves the hooks of {len(users)} recorded clone(s)" + (": " + ", ".join(users) if users else "")]
     # A pin moves what `current` points at, not the per-clone hook copies: those are written once by
-    # install-hooks (tracked .githooks/ copies are synced by commit). Say when they went stale (2026-10-19).
+    # install-hooks (tracked .githooks/ copies are synced by commit). Say when they went stale.
     if old and old != sha[:12]:
         prev = live_root() / "releases" / old
         if not (prev / "githooks").is_dir():
             out.append(f"hook bodies: previous release {old} is not on disk, cannot compare; "
                        "re-run `agent-ops install-hooks` in each clone if githooks/ changed")
         else:
-            changed = [h for h in HOOKS if hook_body_differs((prev / "githooks" / h).read_text(errors="replace"),
-                                                             (rel / "githooks" / h).read_text(errors="replace"))]
+            pairs = {h: ((prev / "githooks" / h).read_text(errors="replace"), (rel / "githooks" / h).read_text(errors="replace"))
+                     for h in HOOKS}
+            changed = [h for h, (x, y) in pairs.items() if hook_code_differs(x, y)]
+            comments = [h for h, (x, y) in pairs.items() if h not in changed and hook_body_differs(x, y)]
             if changed:
                 out.append(f"hook bodies changed ({', '.join(changed)}): re-run `agent-ops install-hooks` in: "
                            + (", ".join(users) if users else "(no recorded clone)"))
+            elif comments:
+                out.append(f"hook comments changed only ({', '.join(comments)}): no re-install needed "
+                           "(tracked .githooks/ copies pick it up with their next re-copy)")
             else:
                 out.append("hook bodies unchanged")
     return out
@@ -247,7 +326,7 @@ def pin(ref: str = "HEAD", root: Path | None = None) -> list[str]:
 
 def release_lag(root: Path | None = None) -> str | None:
     """One line when the pinned release is behind this checkout's HEAD, else None.
-    2026-10-12: a WSL box ran a release 15 commits behind for 12 days; its review then asked for
+    A machine once ran a release 15 commits behind for 12 days, and its user then asked for
     features (consent, override reasons) that already existed."""
     cur = current()
     if not cur.is_symlink():
@@ -255,7 +334,7 @@ def release_lag(root: Path | None = None) -> str | None:
     pinned = Path(os.readlink(cur)).name
     root = root or checkout_or_recorded_clone()
     try:
-        # Only commits that change what a release runs: DOGFOOD/PLAN commits don't make a pin stale.
+        # Only commits that change what a release runs: docs-only commits don't make a pin stale.
         behind = int(_git(root, "rev-list", "--count", f"{pinned}..HEAD", "--", "src", "scripts", "githooks", "pyproject.toml"))
         days = (int(_git(root, "log", "-1", "--format=%ct", "HEAD")) - int(_git(root, "log", "-1", "--format=%ct", pinned))) / 86400
     except (InstallError, ValueError, subprocess.CalledProcessError):
@@ -282,29 +361,40 @@ def doctor(root: Path | None = None) -> list[str]:
     except InstallError as exc:
         lag = f"no checkout to compare with ({exc})"
     out.append(("WARN " + lag) if lag else "pinned release: no code commits since it in this checkout")
-    listed = set(_clones_file().read_text().splitlines()) if _clones_file().exists() else set()
+    listed = set(filter(None, _clones_file().read_text().splitlines())) if _clones_file().exists() else set()
+    # A listed clone whose folder is gone (e.g. a deleted scratch clone) is no action
+    # item: say so once, leave it out of the counts; the next install-hooks drops it from the list.
+    gone = sorted(t for t in listed if not Path(t).is_dir())
+    listed -= set(gone)
     on_current = set(clones_on_current())
-    out.append(f"clones listed {len(listed)}, of which running `current` {len(on_current)}")
+    out.append(f"clones listed {len(listed)}, of which running `current` {len(on_current)}"
+               + (f" ({len(gone)} more listed whose folder is gone: {', '.join(gone)}; "
+                  "the next install-hooks drops them)" if gone else ""))
     # Pointing at `current` is not running its hooks: compare each installed hook body with the release's.
     if cur.is_symlink() and (cur / "githooks").is_dir():
-        same = 0
+        same = only_comments = 0
         for top in sorted(listed):
-            parts, stale = [], []
+            parts, stale, notes = [], [], []
+            code = dict(hook_bodies_vs_release(top, cur, code_only=True))
             for name, n in hook_bodies_vs_release(top, cur):
                 if n is None:
                     stale.append(f"{name} unreadable")
+                elif n and code.get(name):
+                    stale.append(f"{name} differs from the release ({code[name]} code lines)")
                 elif n:
-                    stale.append(f"{name} differs from the release ({n} lines)")
+                    notes.append(f"{name} = release except comments ({n} lines)")
                 else:
                     parts.append(f"{name} = release")
             if stale:
                 out.append(f"WARN hooks: {top}: {', '.join(stale)} — re-run `agent-ops install-hooks {top}`")
             else:
                 same += 1
-                out.append(f"hooks: {top}: {', '.join(parts)}")
-        out.append(f"hook bodies equal to the release: {same} of {len(listed)} listed clone(s)")
-    # Clones whose hooks run `current` but are not on the list (installed before the list existed,
-    # 30.09; collection on WSL, review 2026-10-12): a `pin` moves them without naming them.
+                only_comments += bool(notes)
+                out.append(f"hooks: {top}: {', '.join(notes + parts)}")
+        out.append(f"hook bodies equal to the release: {same} of {len(listed)} listed clone(s)"
+                   + (f" ({only_comments} differ in comments only)" if only_comments else ""))
+    # Clones whose hooks run `current` but are not on the list (installed before the list existed):
+    # a `pin` moves them without naming them.
     lines = (f"AO=${{AGENT_OPS_HOME:-{cur}}}", DEFAULT_HOME_LINE)
     for base in _scan_roots():
         for gitdir in sorted(base.glob("*/.git")):
@@ -317,7 +407,7 @@ def doctor(root: Path | None = None) -> list[str]:
             hooks = Path(p.stdout.strip())
             hooks = hooks if hooks.is_absolute() else top / hooks
             try:
-                if any(l in (hooks / h).read_text(errors="replace") for h in HOOKS for l in lines):
+                if any(line in (hooks / h).read_text(errors="replace") for h in HOOKS for line in lines):
                     out.append(f"WARN {top}: its hooks run `current` but it is not in {_clones_file()}; "
                                f"`agent-ops install-hooks {top}` records it (a pin would move it unnamed)")
             except OSError:
@@ -329,6 +419,10 @@ class InstallError(Exception):
     pass
 
 
+class PinRaceError(InstallError):
+    """A pin refused because it would undo, or race, another pin."""
+
+
 def checkout_root() -> Path:
     """The agent-ops-mcp checkout this code runs from (an editable install)."""
     root = Path(__file__).resolve().parents[2]
@@ -336,11 +430,11 @@ def checkout_root() -> Path:
         raise InstallError(f"no githooks/ and scripts/ next to {root}: install-hooks runs from an "
                            "agent-ops-mcp git checkout (pip install -e .), not from a wheel")
     if not (root / ".git").exists():
-        # An exported release has githooks/ and scripts/ but no .git (2026-10-13: doctor run through
-        # `current` called the pin "not in this checkout's history" because git failed in the release dir).
-        # WSL 2026-11-03: the refusal named the problem but not the way out.
+        # An exported release has githooks/ and scripts/ but no .git (doctor run through `current` once
+        # called the pin "not in this checkout's history" because git failed in the release dir).
+        # The refusal names the way out, not only the problem.
         raise InstallError(f"{root} is an exported release, not a git checkout; run it from the agent-ops-mcp "
-                           "checkout's CLI instead, e.g. ~/src/agent-ops-mcp/.venv/bin/agent-ops pin <ref>")
+                           "checkout's CLI instead, e.g. <checkout>/.venv/bin/agent-ops pin <ref>")
     return root
 
 
@@ -350,11 +444,17 @@ def checkout_or_recorded_clone() -> Path:
     try:
         return checkout_root()
     except InstallError as exc:
-        for line in (_clones_file().read_text().splitlines() if _clones_file().exists() else []):
-            top = Path(line.strip())
-            if top.name == "agent-ops-mcp" and (top / ".git").exists() and (top / "githooks").is_dir():
+        recorded = [Path(entry.strip()) for entry in (_clones_file().read_text().splitlines() if _clones_file().exists() else [])]
+        # The checkout is often not in the clone list (install-hooks never ran in it),
+        # so also look for an agent-ops-mcp folder under the scan roots (default ~/src).
+        for top in [t for t in recorded if t.name == "agent-ops-mcp"]:
+            if (top / ".git").exists() and (top / "githooks").is_dir():
                 return top
-        raise InstallError(f"{exc}; no agent-ops-mcp clone in {_clones_file()} to compare with") from exc
+        for top in [b / "agent-ops-mcp" for b in _scan_roots()]:     # unrecorded: ask for more proof
+            if (top / ".git").exists() and (top / "githooks").is_dir() and (top / "src" / "agent_ops").is_dir():
+                return top
+        raise InstallError(f"{exc}; no agent-ops-mcp clone in {_clones_file()} or under "
+                           f"{', '.join(str(b) for b in _scan_roots())} to compare with") from exc
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -402,6 +502,20 @@ def install_hooks(repo: str | Path, *, tracked: bool = False, chain: bool = Fals
             plan.append((name, dest, False))
 
     out = list(pre)
+    # A push of this repo running now (one session's re-copy commit once landed in another repo during a
+    # peer session's push, whose pre-push then refused the moved branch). The files are
+    # swapped in atomically below, so the running hook keeps its old copy; the commit is what hurts.
+    from .pushes import describe, running_pushes
+    try:
+        pushing = running_pushes(top) or []
+    except Exception:  # noqa: BLE001 — a warning must never stop an install
+        pushing = []
+    for r in pushing:
+        out.append(f"WARNING: a push of this repo is running: {describe(r, os.environ.get('CLAUDE_CODE_SESSION_ID'))}")
+    if pushing:
+        out.append("WARNING: " + ("don't commit the .githooks/ re-copy until it ends" if tracked else
+                                  "don't commit into this checkout until it ends")
+                   + f" (agent-ops push-running {top} --wait 600), or ask that session")
     if tracked and not pinned:
         out.append(f"note: --tracked hooks keep the $HOME default ({DEFAULT_HOME_LINE}); --home {home} is used "
                    "for this install's checks only")
@@ -412,13 +526,17 @@ def install_hooks(repo: str | Path, *, tracked: bool = False, chain: bool = Fals
         text = (home / "githooks" / name).read_text()
         # Any AO=${AGENT_OPS_HOME:-…} line: an older release has the old $HOME/src default.
         # A tracked .githooks/ is shared by every clone (and every user): keep the $HOME-relative default there,
-        # never this machine's absolute path (WSL review 2026-12-07: /home/user/... landed in webrepo' tracked hooks).
+        # never this machine's absolute path (/home/user/... once landed in another repo's tracked hooks).
         ao_line = DEFAULT_HOME_LINE if tracked else f"AO=${{AGENT_OPS_HOME:-{home}}}"
         text, n = re.subn(r"^AO=\$\{AGENT_OPS_HOME:-[^}]*\}", lambda _: ao_line, text, count=1, flags=re.M)
         if not n:
             raise InstallError(f"githooks/{name} has no AGENT_OPS_HOME default line to fill in")
-        dest.write_text(text)
-        dest.chmod(0o755)
+        # Atomic swap: bash reads a running script as it goes, so rewriting the file in place under a
+        # running hook (a push mid-run) could make it execute half old, half new lines.
+        tmp = dest.with_name(f".{name}.agent-ops-tmp")
+        tmp.write_text(text)
+        tmp.chmod(0o755)
+        os.replace(tmp, dest)
         out.append(f"installed {dest}")
 
     if trailer:
@@ -436,8 +554,10 @@ def install_hooks(repo: str | Path, *, tracked: bool = False, chain: bool = Fals
         if not os.access(resolved / name, os.X_OK):
             raise InstallError(f"git will not run {resolved / name}")
     out.append(f"verified: git runs the hooks in {resolved}, and {venv_py} imports agent_ops")
+    if pinned and not _remember_clone(top):
+        out.append(f"scratch clone (under {tempfile.gettempdir()}): not recorded in {_clones_file()}, so "
+                   "`pin` won't name it and `doctor` won't check it")
     if pinned:
-        _remember_clone(top)
         out.append(f"hooks run {home} → {Path(os.readlink(home)).name}; move it with `agent-ops pin [ref]` "
                    "(that moves every clone on it)")
     return out

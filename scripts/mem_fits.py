@@ -5,11 +5,11 @@
 
 Reads node_exporter's MemAvailable, SwapFree, MemTotal and SwapTotal for the
 host (label name="<host>") from Prometheus, not over ssh: logins hang under
-memory pressure (infra verdict, DOGFOOD 2026-09-30). `free` is never
+memory pressure. `free` is never
 used, since its "free" column is not what a job can get (84 MB free vs 773 MB
 MemAvailable on the server).
 
-Why an argument, not a threshold: on 2026-08-02 the server started with ~800 MB
+Why an argument, not a threshold: once a server started with ~800 MB
 available, which a fixed limit reads as fine, and a 1.2 GB git process wedged
 it. The alerts (SwapAlmostFull, MemoryHeadroomExhausted) are sustained
 windows; this answers "does THIS job fit NOW".
@@ -19,7 +19,7 @@ both under 12 % (`-m 12,5 -s 12,3`, /etc/default/earlyoom).
   OK       need ≤ MemAvailable − 12 % of RAM: fits in RAM
   FAIL     need > that plus SwapFree − 12 % of swap: earlyoom would kill something
   UNKNOWN  in between: fits only by pushing pages to swap. Cold pages going to
-           swap is often harmless, but it is also how 08-02 began. Look at what
+           swap is often harmless, but it is also how that wedge began. Look at what
            else is running, then decide.
 A stale sample (> 120 s), a host that is down, or no answer is UNKNOWN too.
 
@@ -104,7 +104,7 @@ def main(argv: list[str]) -> int:
         print(f"FAIL: does not fit, {mb(need - ram - swap)} short even with swap; earlyoom would kill "
               f"something. {facts}")
         return 1
-    print(f"UNKNOWN: fits only by swapping {mb(need - max(ram, 0.0))}, the way 2026-08-02 began. "
+    print(f"UNKNOWN: fits only by swapping {mb(need - max(ram, 0.0))}, the way a past wedge began. "
           f"Check what else runs, or wait. {facts}")
     return 3
 

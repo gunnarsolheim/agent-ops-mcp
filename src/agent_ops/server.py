@@ -1,6 +1,6 @@
 """MCP server: exposes AgentOps as tools over stdio.
 
-Fail-safe rule (plan §4.4): if this process is unreachable, every caller
+Fail-safe rule: if this process is unreachable, every caller
 must treat the resource as UNKNOWN, never FREE. That's enforced by the
 MCP transport itself (a dead server means the tool call errors, it does
 not return a false "free") — nothing extra needed here, but don't add a
@@ -9,7 +9,7 @@ try/except that swallows a connection error into a default "free" result.
 A refusal (already claimed, not your claim, unknown check …) is raised as a
 ToolError, so the caller gets is_error=True with the REFUSING text. Returning
 it as ordinary text let an agent that checks only the flag read a refused
-claim as a granted one (DOGFOOD.md snag 1). A check that ran and reported
+claim as a granted one. A check that ran and reported
 FAIL or UNKNOWN is an answer, not a tool error, and stays is_error=False.
 """
 from __future__ import annotations
@@ -54,9 +54,10 @@ def _owner() -> str:
 
 @mcp.tool()
 def claim(resource: str, why: str = "", until: Optional[str] = None) -> str:
-    """Claim a named resource. Refuses if already held — check the message
-    for who holds it and whether their deadline has passed (passed does
-    NOT mean free; ask them). `until`: HH:MM (UTC), +45m, +2h, or ISO 8601.
+    """Claim a named resource. Refuses if already held by someone else —
+    check the message for who holds it and whether their deadline has
+    passed (passed does NOT mean free; ask them). Your own claim, expired
+    or not, is taken over in place with the new deadline and reason. `until`: HH:MM (UTC), +45m, +2h, or ISO 8601.
     Prefer always setting `until` — an open-ended claim is a nudge to
     others to ask, nothing more."""
     try:

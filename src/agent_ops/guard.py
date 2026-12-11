@@ -14,10 +14,10 @@ caller holds the claims for, exits 0. A crash of the hook itself fails OPEN: a b
 every Bash call of every session. A malformed registry also fails open (it can no longer tell which
 commands are writes). Both fail-open paths exit 1, not 0: Claude Code shows nobody the stderr of a
 hook that exits 0, while exit 1 lets the command run and puts the first stderr line in the transcript
-(hooks docs, checked 2026-10-13). `agent-ops resources` shows a registry error. Refusals are
+(per the Claude Code hooks docs). `agent-ops resources` shows a registry error. Refusals are
 journaled under `claim-guard`.
 
-Writing guard patterns (lessons from the WSL trial, 2026-10-13):
+Writing guard patterns (lessons from use on a Windows/WSL machine):
 - Match the **invocation**, interpreter then script (`powershell … compile-*.ps1`,
   `python3 … switch_set_*.py`), not the bare name, or `grep`/`cat` of the script is refused.
 - After `ssh`, require a host token (`user@host` or a dotted name/IP) before the remote write
@@ -43,7 +43,7 @@ def matched(command: str, guards: dict) -> list[str]:
     """For the journal: each guard that matched, as `<resource>#<pattern index> «<matched span>»`.
 
     The refused command is journaled cut at 120 chars, which can land before the part that matched,
-    so a refusal could not be classified from the journal alone (WSL review 2026-12-07, snag 11-13).
+    so a refusal could not be classified from the journal alone.
     The first match per pattern; a span over 80 chars is cut in the middle."""
     out = []
     for name in sorted(guards):

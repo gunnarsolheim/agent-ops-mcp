@@ -190,7 +190,7 @@ def test_unknown_exit_codes_validated(make_ops, codes):
         ops.list_checks()
 
 
-# --- checks with one argument (2026-09-30, WSL suggestion 4) ---------------------------------
+# --- checks with one argument ---------------------------------------------------------------
 
 ECHO = f'["{PY}", "-c", "import sys; print(repr(sys.argv[1:])); sys.exit(sys.argv[1] == \'marked\')", "{{arg}}"]'
 
@@ -261,7 +261,7 @@ def test_a_bad_arg_entry_is_a_config_error(tmp_path, entry, err):
 
 
 def test_an_embedded_placeholder_gets_a_clear_message(tmp_path):
-    """WSL test: '--block={arg}' was refused with 'the command has no {arg} element'."""
+    """'--block={arg}' was refused with 'the command has no {arg} element'."""
     from agent_ops.checks import CheckConfigError
     with pytest.raises(CheckConfigError, match=r"whole argv element.*--block=\{arg\}"):
         load_registry(_registry(tmp_path, '[checks.c]\ncommand = ["x", "--block={arg}"]\nargs = ["a"]\n'))

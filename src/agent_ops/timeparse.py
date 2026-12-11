@@ -1,18 +1,18 @@
-"""Deadline parsing: the same grammar as lock.sh's deadline_epoch().
+"""Deadline parsing: the same grammar as the shell lock helper's deadline_epoch().
 
 Accepts:
   None / ""      -> open-ended (no deadline)
-  "+45m" / "+2h" -> that far from now (a bare "45m" / "2h" means the same;
-                    DOGFOOD snag 9, hit by two sessions)
+  "+45m" / "+2h" -> that far from now (a bare "45m" / "2h" means the same:
+                    sessions typed it that way)
   "HH:MM"        -> today at that UTC time, rolled to tomorrow if already past
   full ISO 8601  -> parsed directly (e.g. "2026-09-25T07:30:00+00:00")
 
 Returns (epoch_seconds, iso_string) or raises ValueError with a message
 meant to be shown verbatim to the caller — malformed input REFUSES, it
-never silently degrades to "no deadline" (the 2026-09-16 lesson).
+never silently degrades to "no deadline".
 A deadline that is not in the future also refuses: the claim would be born
 EXPIRED. So does one too far away to represent (it used to escape as an
-OverflowError, not a ValueError; review 2026-09-30).
+OverflowError, not a ValueError).
 """
 from __future__ import annotations
 
@@ -69,7 +69,7 @@ def parse_since(value: str | None, *, now: datetime | None = None) -> str | None
     "45m" / "2h" / "+2h" -> that long ago; "HH:MM" -> today at that UTC time
     (yesterday if still ahead); full ISO 8601 -> as given. Returns an ISO
     string comparable to the journal's `at` column, or None for no bound.
-    Anything else REFUSES. Before 2026-10-08 the value went straight into
+    Anything else REFUSES. Earlier, the value went straight into
     `at >= ?` as a string: "1h" returned every row, "3h" returned none.
     """
     if value is None or value == "":

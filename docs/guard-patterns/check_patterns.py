@@ -17,7 +17,7 @@ P = {
  "powershell -File via variable / encoded":
    r'(?:^|[;&|(]\s*)(?:(?:sudo(?:\s+-\S+)*|timeout\s+\S+|nohup|exec|env|\w+=\S*)\s+)*(?:[\w./\\:-]*[/\\])?(?:powershell|pwsh)(?:\.exe)?\b'
    r'[^|;&\n]*(?:-File\s+(?![^\s;&|]*[\\/][^\s;&|\\/$]*\.ps1\b)[^\s;&|]*\$|\s-(?:EncodedCommand|enc|ec|e)\b)',
- "tia.sh write verbs":
+ "plc.sh write verbs":
    r'(?:^|[;&|(]\s*)(?:(?:sudo(?:\s+-\S+)*|timeout\s+\S+|nohup|exec|env|\w+=\S*)\s+)*(?:(?:bash|sh)\s+)?(?:\./|[\w./-]*/)?tia\.sh\s+'
    r'(?:import|compile|download)\b',
 }
@@ -36,11 +36,11 @@ YES = {
    "powershell -File $S", "cd d && powershell -File $S", 'pwsh -NoProfile -File "$SCRIPT" -x', "powershell -EncodedCommand AAAA",
    "powershell.exe -enc AAAA", "powershell -e AAAA", "powershell -EC AAAA", "powershell -file $S", "sudo pwsh -File $S",
    "powershell -ExecutionPolicy Bypass -File $S",
-   # 2026-12-07: the script NAME is a variable, so no name pattern can judge it (WSL's 12-07 version let these pass)
+   # the script NAME is a variable, so no name pattern can judge it (the simpler -File alternative let these pass)
    'powershell -File "$W"', "powershell -File ${W}", 'powershell -File "$W\\$S"', 'powershell -File "$W\\$S.ps1"',
    "powershell -File $S.ps1", 'powershell -File "$D.ps1\\$S"'],
- "tia.sh write verbs": ["tia.sh import project.zap", "cd /b && ./tia.sh import x", "bash ./tia.sh compile", "tia.sh download PLC1",
-   "timeout 600 ./tia.sh compile", "sudo ./tia.sh download x", "TIA=1 ./tia.sh import x", "nohup bash tia.sh compile"],
+ "plc.sh write verbs": ["plc.sh import project.zap", "cd /b && ./plc.sh import x", "bash ./plc.sh compile", "plc.sh download PLC1",
+   "timeout 600 ./plc.sh compile", "sudo ./plc.sh download x", "PLC=1 ./plc.sh import x", "nohup bash plc.sh compile"],
 }
 NO = {
  "uci over ssh (any option group, alias, sudo, quoted)": [
@@ -52,11 +52,11 @@ NO = {
  "powershell -File via variable / encoded": [
    "powershell -File check.ps1", "echo powershell -EncodedCommand is blocked", "grep -- -File notes", "powershell -Command Get-Date",
    "powershell -ExecutionPolicy Bypass -File check.ps1", "echo sudo pwsh -e AAAA",
-   # 2026-12-07 (WSL: 5 of 7 refusals since 11-20 were this): only the folder is a variable, the script name is
+   # a common read-only call: only the folder is a variable, the script name is
    # literal, so the name patterns judge it like a literal path
-   'powershell -File "$W\\tia-sessions.ps1"', 'pwsh -File "$W/tia-sessions.ps1" -x'],
- "tia.sh write verbs": ["tia.sh status", "cat tia.sh", "grep 'tia.sh import' README.md | wc -l && true",
-   "sudo cat tia.sh", "timeout 60 ./tia.sh status", "echo sudo ./tia.sh import x"],
+   'powershell -File "$W\\plc-sessions.ps1"', 'pwsh -File "$W/plc-sessions.ps1" -x'],
+ "plc.sh write verbs": ["plc.sh status", "cat plc.sh", "grep 'plc.sh import' README.md | wc -l && true",
+   "sudo cat plc.sh", "timeout 60 ./plc.sh status", "echo sudo ./plc.sh import x"],
 }
 bad = 0
 for k, rx in P.items():

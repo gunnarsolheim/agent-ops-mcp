@@ -73,7 +73,7 @@ def _call(server, tool, **args):
 
 
 def test_refusals_are_tool_errors_over_the_protocol(monkeypatch, tmp_path):
-    """Before (snag 1, DOGFOOD.md): a REFUSING reply came back with
+    """Before: a REFUSING reply came back with
     is_error=False, so an agent checking only the flag read a refused claim
     as a successful one."""
     a = _load_server(monkeypatch, tmp_path, AGENT_OPS_OWNER="sess-a")

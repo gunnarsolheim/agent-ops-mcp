@@ -8,14 +8,14 @@ Sources: Claude Code's registry (`~/.claude/sessions/<pid>.json`, the one ListAg
 AGENT_OPS_CLAUDE_SESSIONS), the transcripts (`~/.claude/projects`; AGENT_OPS_CLAUDE_PROJECTS), the
 DB, and `git log @{u}..HEAD` in each session's cwd.
 
-Transcript facts this relies on (Claude Code 2.1.x, checked 2026-10-13):
+Transcript facts this relies on (checked against Claude Code 2.1.x):
 - An incoming message appears up to three times: a `queue-operation` enqueue (`content`), an
   `attachment` (`attachment.prompt`) and the user turn. Counted once, by (sender, first 120 chars).
   Tool output is never read: it can quote other sessions' messages.
 - An outgoing `SendMessage` may address a socket (`uds:/tmp/cc-socks-1000/<pid>.sock`); it is
   mapped to a name through the registry's messagingSocketPath.
 - `/clear` starts a new transcript (new sessionId, same pid) whose early lines carry
-  `SessionStart:clear` (seen at line 46 on 2026-10-13, after mode, file-history snapshots and the
+  `SessionStart:clear` (seen as late as line 46, after mode, file-history snapshots and the
   /clear command record, so the first 100 lines are scanned), and nothing links it to the old file.
   The walk back picks the file in the same project dir, modified since the pid started, that ended
   last before the new one began, excluding other running sessions' current files. The old file may
@@ -132,7 +132,7 @@ def _incoming_text(o: dict) -> str:
 def messages(files: list[Path], since: float, sock_names: dict[str, str]) -> tuple[Counter, Counter]:
     """(sent-to, received-from) counters for messages at or after `since` (epoch seconds).
     A SendMessage whose tool_result is an error (a PreToolUse hook refused it, a denied call) was never
-    delivered and is not counted (2026-11-13: infra-d4's 3 approx_check refusals read as 20 sent, not 17)."""
+    delivered and is not counted (otherwise a session with 3 hook-refused sends reads as 20 sent, not 17)."""
     sends: dict[str, str] = {}
     failed: set[str] = set()
     got, seen = Counter(), set()
@@ -175,7 +175,7 @@ def _unpushed(cwd: str, sid: str) -> tuple[str | None, int | None]:
                           "--format=%h%x09%(trailers:key=Agent-Session,valueonly)"], capture_output=True, text=True)
     if log.returncode:
         return repo, None
-    return repo, sum(1 for l in log.stdout.splitlines() if sid and sid in l)
+    return repo, sum(1 for line in log.stdout.splitlines() if sid and sid in line)
 
 
 def _ago(ms: float) -> str:
@@ -209,7 +209,7 @@ def last_said(path: Path, tail: int = 512 * 1024) -> tuple[str | None, int | Non
             continue
         for b in reversed(c):
             txt = b.get("text", "") if isinstance(b, dict) and b.get("type") == "text" else ""
-            first = next((l.strip() for l in txt.splitlines() if l.strip()), "")
+            first = next((line.strip() for line in txt.splitlines() if line.strip()), "")
             if first:
                 return first, _ts(o)
     return None, None

@@ -1,9 +1,8 @@
 """Health-check registry: `check(name)` runs a REGISTERED command and returns a
 fresh, timestamped answer — never a cached one.
 
-Two rules carried over from botrepo's `/doctor` ("ask a command before
-believing a document") and `alive.py` ("an unanswered probe is UNKNOWN,
-never DOWN"):
+Two rules carried over from earlier health-check scripts ("ask a command
+before believing a document"; "an unanswered probe is UNKNOWN, never DOWN"):
 
 - The caller names a check; it never supplies a command. Commands live in a
   config file the operator owns, so an agent cannot turn `check()` into
@@ -26,8 +25,8 @@ exit code: a script's own UNKNOWN (Nagios uses 3, some use 2), or 255 from
 `ssh` when the remote host is unreachable. Without it those read as FAIL.
 Exit 0 can't be listed — it is always OK.
 
-A check can take ONE argument, when the operator allows it (2026-09-30: one
-registered check per block, repo or job size doesn't scale):
+A check can take ONE argument, when the operator allows it (one registered
+check per block, repo or job size doesn't scale):
 
     [checks.box-mem]
     command = ["/usr/local/bin/mem-fits", "--need", "{arg}"]

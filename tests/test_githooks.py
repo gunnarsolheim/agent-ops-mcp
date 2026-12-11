@@ -58,10 +58,10 @@ def remote_head(w, env):
 
 def test_a_session_commit_is_stamped_before_co_authored_by(work, env):
     """--where start: a convention that ends the message with Co-Authored-By still holds."""
-    make(work, "b", session(env, "sess-a", "notes-cf/19473"),
+    make(work, "b", session(env, "sess-a", "session-cf/19473"),
          msg="docs: b\n\nCo-Authored-By: Claude <noreply@anthropic.com>")
     msg = last_msg(work, env)
-    assert "Agent-Session: sess-a notes-cf/19473" in msg
+    assert "Agent-Session: sess-a session-cf/19473" in msg
     assert msg.index("Agent-Session") < msg.index("Co-Authored-By"), msg
     assert msg.rstrip().endswith("Co-Authored-By: Claude <noreply@anthropic.com>"), msg
 
@@ -99,11 +99,11 @@ def running(env, sid, name, pid=None):
 
 def test_a_push_carrying_a_running_sessions_commit_is_refused(work, env):
     before = remote_head(work, env)
-    running(env, "sess-b", "infra-81")
-    make(work, "theirs", session(env, "sess-b", "infra-81/16125"))
+    running(env, "sess-b", "peer-81")
+    make(work, "theirs", session(env, "sess-b", "peer-81/16125"))
     make(work, "mine", session(env, "sess-a", "a/1"))
     p = git(work, "push", "origin", "main", env=session(env, "sess-a", "a/1"), check=False)
-    assert p.returncode != 0 and "REFUSED" in p.stderr and "OTHER: infra-81" in p.stderr, p.stderr
+    assert p.returncode != 0 and "REFUSED" in p.stderr and "OTHER: peer-81" in p.stderr, p.stderr
     git(work, "fetch", "-q", env=env)
     assert remote_head(work, env) == before
     j = subprocess.run([str(ROOT / ".venv/bin/agent-ops"), "journal", "hook-work-push"], env=env,
@@ -119,7 +119,7 @@ def test_the_override_pushes_anyway(work, env):
 
 
 def test_an_override_without_a_reason_is_refused(work, env):
-    """2026-10-08: 18 of 21 refusals were overridden with a bare =1, 12 within 40 s — nobody was asked."""
+    """18 of 21 refusals were overridden with a bare =1, 12 within 40 s — nobody was asked."""
     before = remote_head(work, env)
     running(env, "sess-b", "b")
     make(work, "theirs", session(env, "sess-b", "b/2"))
@@ -163,13 +163,25 @@ def test_a_missing_agent_ops_install_is_a_no_op(work, env):
 
 
 def test_an_ended_sessions_commit_warns_but_pushes(work, env):
-    make(work, "orphan", session(env, "sess-gone", "botrepo-x/1"))
+    make(work, "orphan", session(env, "sess-gone", "repo-a-x/1"))
     p = git(work, "push", "origin", "main", env=session(env, "sess-a", "a/1"))
     assert "ENDED" in p.stderr and "pushing anyway" in p.stderr, p.stderr
 
 
+def test_an_ended_commit_marked_not_to_push_is_refused_until_the_user_agrees(work, env):
+    make(work, "held", session(env, "sess-gone", "repo-a-x/1"), msg="fix: held\n\nNot pushed: a push to main deploys.")
+    before = remote_head(work, env)
+    p = git(work, "push", "origin", "main", env=session(env, "sess-a", "a/1"), check=False)
+    assert p.returncode != 0 and "REFUSED" in p.stderr and "MARKED NOT TO PUSH" in p.stderr, p.stderr
+    assert "only THEIR yes counts" not in p.stderr and "no running session to ask" in p.stderr, p.stderr
+    assert remote_head(work, env) == before
+    p = git(work, "push", "origin", "main",
+            env=dict(session(env, "sess-a", "a/1"), AGENT_OPS_ALLOW_PUSH="user agreed 09:10"), check=False)
+    assert p.returncode == 0 and "OVERRIDE" in p.stderr, p.stderr
+
+
 def test_a_repo_name_with_a_dot_is_still_journaled(tmp_path, env):
-    """Review 2026-09-30: `hook-my.repo-push` is not a valid resource name, and the
+    """`hook-my.repo-push` is not a valid resource name, and the
     hook hid the refusal. The name is sanitised to [A-Za-z0-9_-]."""
     bare, w = tmp_path / "o.git", tmp_path / "my.repo"
     git(tmp_path, "init", "-q", "--bare", "-b", "main", str(bare), env=env)
@@ -188,15 +200,15 @@ def test_a_repo_name_with_a_dot_is_still_journaled(tmp_path, env):
 
 
 def test_an_override_is_journaled_with_what_it_overrode(work, env):
-    """Review (WSL, 2026-09-30): overrides left no trace, so 'refusals vs overrides' couldn't be counted."""
-    running(env, "sess-b", "infra-81")
+    """Overrides used to leave no trace, so 'refusals vs overrides' couldn't be counted."""
+    running(env, "sess-b", "peer-81")
     make(work, "theirs", session(env, "sess-b", "b/2"))
-    p = git(work, "push", "origin", "main", env=dict(session(env, "sess-a", "a/1"), AGENT_OPS_ALLOW_PUSH="owner said push"))
+    p = git(work, "push", "origin", "main", env=dict(session(env, "sess-a", "a/1"), AGENT_OPS_ALLOW_PUSH="user said push"))
     assert "OVERRIDE" in p.stderr, p.stderr
     j = subprocess.run([str(ROOT / ".venv/bin/agent-ops"), "journal", "hook-work-push"], env=env,
                        capture_output=True, text=True).stdout
-    # since 2026-10-12 a reason that names none of the refused sessions is flagged in the row
-    assert "OVERRIDE(FAIL) [owner said push] {reason names none of: infra-81} refs/heads/main" in j, j
+    # a reason that names none of the refused sessions is flagged in the row
+    assert "OVERRIDE(FAIL) [user said push] {reason names none of: peer-81} refs/heads/main" in j, j
 
 
 def test_a_new_branch_is_checked_without_origin_head(tmp_path, env):
@@ -212,7 +224,7 @@ def test_a_new_branch_is_checked_without_origin_head(tmp_path, env):
     git(w, "push", "-q", "origin", "main", env=env)
     assert git(w, "rev-parse", "-q", "--verify", "refs/remotes/origin/HEAD", env=env, check=False).returncode != 0
     git(w, "checkout", "-q", "-b", "feature", env=env)
-    running(env, "sess-b", "infra-81")
+    running(env, "sess-b", "peer-81")
     make(w, "theirs", session(env, "sess-b", "b/2"))
     p = git(w, "push", "origin", "feature", env=session(env, "sess-a", "a/1"), check=False)
     assert p.returncode != 0 and "REFUSED" in p.stderr and "1 commit(s)" in p.stderr, p.stderr
@@ -220,9 +232,9 @@ def test_a_new_branch_is_checked_without_origin_head(tmp_path, env):
 
 def test_trailer_mode_id_stamps_only_the_uuid(work, env):
     git(work, "config", "agentops.trailer", "id", env=env)
-    make(work, "b", session(env, "sess-a", "notes-cf/19473"))
+    make(work, "b", session(env, "sess-a", "session-cf/19473"))
     msg = last_msg(work, env)
-    assert "Agent-Session: sess-a\n" in msg and "notes-cf" not in msg, msg
+    assert "Agent-Session: sess-a\n" in msg and "session-cf" not in msg, msg
 
 
 def test_trailer_mode_off_stamps_nothing(work, env):
@@ -233,14 +245,14 @@ def test_trailer_mode_off_stamps_nothing(work, env):
 
 def test_an_id_only_stamp_still_attributes(work, env):
     git(work, "config", "agentops.trailer", "id", env=env)
-    running(env, "sess-b", "infra-81")
+    running(env, "sess-b", "peer-81")
     make(work, "theirs", session(env, "sess-b", "b/2"))
     p = git(work, "push", "origin", "main", env=session(env, "sess-a", "a/1"), check=False)
-    assert p.returncode != 0 and "OTHER: infra-81" in p.stderr, p.stderr
+    assert p.returncode != 0 and "OTHER: peer-81" in p.stderr, p.stderr
 
 
 def test_a_new_branch_pushed_to_a_url_is_not_refused_for_already_pushed_history(work, env, tmp_path):
-    """WSL test: `git push <url> newbranch` used --remotes=<url>, which matches nothing, so a
+    """`git push <url> newbranch` used --remotes=<url>, which matches nothing, so a
     running peer's commit that was already on the remote made the push refuse."""
     running(env, "sess-b", "peer")
     make(work, "theirs", session(env, "sess-b", "b/2"))
@@ -265,7 +277,7 @@ def test_a_url_with_no_matching_remote_compares_with_every_remote(work, env, tmp
 
 
 def test_amending_a_running_peers_commit_warns(work, env):
-    """WSL test: B amending A's unpushed commit re-stamps it as B, and the push guard passes."""
+    """B amending A's unpushed commit re-stamps it as B, and the push guard passes."""
     running(env, "sess-b", "peer")
     make(work, "theirs", session(env, "sess-b", "peer/2"))
     p = git(work, "commit", "-q", "--amend", "--no-edit", env=session(env, "sess-a", "a/1"))
@@ -286,7 +298,7 @@ def test_amending_my_own_or_an_ended_sessions_commit_is_quiet(work, env):
 
 
 def test_amend_with_a_new_message_also_warns(work, env):
-    """WSL follow-up: `--amend -m` replaces the message before the hook runs, so the old stamp
+    """`--amend -m` replaces the message before the hook runs, so the old stamp
     was already gone; the stamp is now read from HEAD."""
     running(env, "sess-b", "peer")
     make(work, "theirs", session(env, "sess-b", "peer/2"))
@@ -295,7 +307,7 @@ def test_amend_with_a_new_message_also_warns(work, env):
 
 
 def test_a_rebase_inside_a_session_keeps_the_peers_stamp(work, env):
-    """2026-10-14 review: B's `git rebase` replayed A's commit through prepare-commit-msg, which
+    """B's `git rebase` replayed A's commit through prepare-commit-msg, which
     re-stamped it as B; pre-push then passed A's unpushed work as B's."""
     running(env, "sess-a", "a")
     make(work, "theirs", session(env, "sess-a", "a/1"))
@@ -343,7 +355,7 @@ def test_reusing_a_peers_message_with_C_is_not_an_amend(work, env):
 
 
 def test_a_crashing_check_is_not_a_refusal(work, env, tmp_path):
-    """winbox review 2: a SyntaxError in the script exited 1 and read "REFUSED — another session's commits"."""
+    """A SyntaxError in the script exited 1 and read "REFUSED — another session's commits"."""
     import shutil
     ao = tmp_path / "ao"
     shutil.copytree(ROOT / "scripts", ao / "scripts")
@@ -358,7 +370,7 @@ def test_a_crashing_check_is_not_a_refusal(work, env, tmp_path):
 
 
 def test_a_remote_ahead_that_was_not_fetched_says_fetch_first(work, env, tmp_path):
-    """winbox review 3: git hands pre-push the remote's tip even when this clone never fetched it,
+    """Git hands pre-push the remote's tip even when this clone never fetched it,
     so `<rsha>..<lsha>` was a raw 'Invalid revision range'. Fail open, but say what it means."""
     other = tmp_path / "other"
     git(tmp_path, "clone", "-q", str(tmp_path / "origin.git"), str(other), env=env)
@@ -373,14 +385,14 @@ def test_a_remote_ahead_that_was_not_fetched_says_fetch_first(work, env, tmp_pat
     assert "remote has commits this clone has not fetched" in p.stderr, p.stderr
 
 
-# ── consent v2 (2026-10-12): hold, refusal wording, reason check, needless overrides ──
+# ── consent v2: hold, refusal wording, reason check, needless overrides ──
 
 def ao(env, *args, cwd=None):
     return subprocess.run([str(ROOT / ".venv/bin/agent-ops"), *args], env=env, cwd=cwd, capture_output=True, text=True)
 
 
 def test_a_hold_refuses_even_an_override_with_a_reason(work, env):
-    """WSL review 2026-10-12: winbox-a9 pushed over a peer's "wait, I'm asking my user" on its own user's word."""
+    """A session pushed over a peer's "wait, I'm asking my user" on its own user's word."""
     before = remote_head(work, env)
     running(env, "sess-b", "b")
     b = session(env, "sess-b", "b/2")
@@ -429,36 +441,36 @@ def test_only_the_commits_own_session_can_hold_it(work, env):
 
 
 def test_the_refusal_says_whose_yes_counts_and_whom_to_ask(work, env):
-    running(env, "sess-b", "infra-81")
-    make(work, "theirs", session(env, "sess-b", "infra-81/16125"))
+    running(env, "sess-b", "peer-81")
+    make(work, "theirs", session(env, "sess-b", "peer-81/16125"))
     p = git(work, "push", "origin", "main", env=session(env, "sess-a", "a/1"), check=False)
-    assert "Ask (SendMessage to): infra-81" in p.stderr, p.stderr
+    assert "Ask (SendMessage to): peer-81" in p.stderr, p.stderr
     assert "The git author is not consent" in p.stderr and "only THEIR yes counts" in p.stderr
     assert "agent-ops consent <sha>" in p.stderr
 
 
 def test_an_override_reason_naming_no_refused_session_is_flagged(work, env):
-    """dashboard-cc 2026-10-12: "unpushed commits were all docs by dev" — the git author, which every session shares."""
-    running(env, "sess-b", "infra-81")
-    make(work, "theirs", session(env, "sess-b", "infra-81/16125"))
+    """Seen as a reason: "unpushed commits were all docs by dev" — the git author, which every session shares."""
+    running(env, "sess-b", "peer-81")
+    make(work, "theirs", session(env, "sess-b", "peer-81/16125"))
     p = git(work, "push", "origin", "main",
             env=dict(session(env, "sess-a", "a/1"), AGENT_OPS_ALLOW_PUSH="unpushed commits were all docs by dev"))
     assert "names none of the sessions" in p.stderr, p.stderr
     j = ao(env, "journal", "hook-work-push").stdout
-    assert "{reason names none of: infra-81}" in j, j
+    assert "{reason names none of: peer-81}" in j, j
 
 
 def test_an_override_reason_naming_the_refused_session_is_not_flagged(work, env):
-    running(env, "sess-b", "infra-81")
-    make(work, "theirs", session(env, "sess-b", "infra-81/16125"))
+    running(env, "sess-b", "peer-81")
+    make(work, "theirs", session(env, "sess-b", "peer-81/16125"))
     p = git(work, "push", "origin", "main",
-            env=dict(session(env, "sess-a", "a/1"), AGENT_OPS_ALLOW_PUSH="Infra-81 agreed 14:02"))
+            env=dict(session(env, "sess-a", "a/1"), AGENT_OPS_ALLOW_PUSH="Peer-81 agreed 14:02"))
     assert "names none" not in p.stderr
     assert "reason names none" not in ao(env, "journal", "hook-work-push").stdout
 
 
 def test_a_needless_override_is_pointed_out(work, env):
-    """dashboard-cc on winbox 2026-10-12 11:37: ALLOW_PUSH set up front, nothing to override."""
+    """ALLOW_PUSH set up front, nothing to override."""
     make(work, "mine", session(env, "sess-a", "a/1"))
     p = git(work, "push", "origin", "main", env=dict(session(env, "sess-a", "a/1"), AGENT_OPS_ALLOW_PUSH="just in case"))
     assert "was not needed" in p.stderr, p.stderr
@@ -472,3 +484,21 @@ def test_a_hold_lapses_with_its_session(work, env):
     assert ao(b, "hold", "HEAD", "--note", "half done", cwd=work).returncode == 0
     p = git(work, "push", "origin", "main", env=session(env, "sess-a", "a/1"))
     assert "ENDED" in p.stderr and "its hold (half done) lapsed with the session" in p.stderr, p.stderr
+
+
+def test_stamp_name_comes_from_the_registry_with_the_id(tmp_path, env):
+    """The id came from the session registry but the name from AGENT_OPS_OWNER,
+    so a live session with it set stamped its real id next to a made-up name."""
+    import json
+    sessions = tmp_path / "sessions"
+    sessions.mkdir(exist_ok=True)
+    sock = str(tmp_path / "4242.sock")
+    (sessions / "4242.json").write_text(json.dumps({"sessionId": "real-sid", "name": "real-name",
+                                                    "messagingSocketPath": sock}))
+    e = dict(env, CLAUDE_CODE_MESSAGING_SOCKET=sock, AGENT_OPS_OWNER="made-up")
+    def run(e):
+        return subprocess.run([str(ROOT / ".venv/bin/python"), str(ROOT / "scripts/commit_trailer.py")],
+                              env=e, capture_output=True, text=True).stdout.strip()
+    assert run(e) == "real-sid real-name/4242"
+    # No registry entry (env id only, as these tests stamp): AGENT_OPS_OWNER still names it.
+    assert run(dict(env, CLAUDE_CODE_SESSION_ID="env-sid", AGENT_OPS_OWNER="named")) == "env-sid named"

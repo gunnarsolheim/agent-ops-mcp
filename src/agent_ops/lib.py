@@ -1,10 +1,11 @@
 """Core coordination primitive: claim / renew / release / status / journal.
 
-Generalises utils/lock.sh's semantics (botrepo repo) — every rule
-here traces to a real collision documented in that script's own comments
-and in ~/src/botrepo/docs/AGENT-OPS-MCP-PLAN.md. Read that plan before
-changing behavior here: several of these choices look over-cautious in
-isolation and are not.
+A claim is one row per resource: one holder, an optional deadline, a reason.
+An expired claim is never treated as free; a refusal names the holder, the
+deadline and the reason; every change is journaled. Each rule here comes
+from a real collision between parallel agent sessions. Several of these
+choices look over-cautious in isolation and are not: understand the
+collision a rule prevents before changing it.
 """
 from __future__ import annotations
 
@@ -33,7 +34,7 @@ class AgentOpsError(Exception):
 
 # Refusals carry the holder's deadline and reason (the same text status()
 # shows, via LockRow.describe), so the caller can decide to wait or ask
-# without a second call. Before, they named only the holder (DOGFOOD.md snag 2).
+# without a second call. Naming only the holder made every refused caller ask again.
 class AlreadyClaimed(AgentOpsError):
     def __init__(self, resource: str, existing: "LockRow"):
         self.resource, self.holder, self.expired = resource, existing.owner, existing.expired
@@ -47,7 +48,7 @@ class NotHolder(AgentOpsError):
         self.resource, self.holder = resource, existing.owner
         super().__init__(
             f"{resource} is held by {existing.owner!r}, not you ({owner!r}): {existing.describe()}. "
-            "Ask them, or pass force=True only if the owner said so."
+            "Ask them, or pass force=True only if the user said so."
         )
 
 
@@ -100,8 +101,8 @@ class LockRow:
 
     @property
     def stale(self) -> bool:
-        """Expired for more than STALE_AFTER_MIN: the holder has most likely forgotten it (WSL review
-        2026-10-28: a claim sat 15.5 h past its deadline). Still NOT free — the flag only says who to ask."""
+        """Expired for more than STALE_AFTER_MIN: the holder has most likely forgotten it (one claim
+        was seen sitting 15.5 h past its deadline). Still NOT free — the flag only says who to ask."""
         return self.overdue_min is not None and self.overdue_min > STALE_AFTER_MIN
 
     def stale_note(self) -> str:
@@ -165,6 +166,8 @@ class AgentOps:
         deadline = _parse_deadline_or_refuse(until)
         with self._lock, self._journal_refusal("claim", resource, owner, why):
             existing = self._get(resource)
+            if existing is not None and existing.owner == owner and holder_state(owner) == "alive":
+                return self._reclaim_own(existing, owner, why, deadline)
             if existing is not None:
                 raise AlreadyClaimed(resource, existing)
 
@@ -183,6 +186,30 @@ class AgentOps:
                 raise AlreadyClaimed(resource, existing) from None
             self.log_event(resource, owner, f"claimed (until={until_iso or 'open-ended'}): {why}")
             return self._get(resource)
+
+    def _reclaim_own(self, existing: LockRow, owner: str, why: str, deadline) -> LockRow:
+        """Your own claim, expired or not, claimed again: take it over in place (new deadline and
+        reason) instead of refusing. 3 of the first 10 claim refusals seen in use were a session
+        refused by its OWN expired claim; each then renewed or released and re-claimed, and the
+        report counted it as contention. Only for a running session identity (holder_state
+        "alive"): a shared owner such as the Unix user, or a hand-picked --owner, could be another session, so it is still
+        refused. The UPDATE names the owner that was checked, so a claim that changed hands in
+        between is never overwritten."""
+        was = "EXPIRED" if existing.expired else "held"
+        until_iso, until_epoch = (deadline[1], deadline[0]) if deadline else (None, None)
+        with immediate_transaction(self._conn) as conn:
+            cur = conn.execute(
+                "UPDATE locks SET until = ?, until_epoch = ?, why = ? WHERE resource = ? AND owner = ?",
+                (until_iso, until_epoch, why, existing.resource, owner),
+            )
+        if cur.rowcount != 1:                                   # released or taken over in between
+            now = self._get(existing.resource)
+            if now is None:
+                raise AgentOpsError(f"{existing.resource} was released while re-claiming it: claim again")
+            raise AlreadyClaimed(existing.resource, now)
+        self.log_event(existing.resource, owner,
+                       f"re-claimed own claim (was {was}; until={until_iso or 'open-ended'}): {why}")
+        return self._get(existing.resource)
 
     def renew(self, resource: str, owner: str, until: str) -> LockRow:
         _validate_resource(resource)
@@ -230,7 +257,7 @@ class AgentOps:
     def _journal_refusal(self, action: str, resource: str, owner: str, why: str = ""):
         """Journal a refusal caused by someone else holding the resource, so
         the holder can later see who wanted it meanwhile. Before, a refused
-        attempt left no trace (DOGFOOD.md snag 6). Only this kind: a release
+        attempt would leave no trace. Only this kind: a release
         of a free resource or a bad name is the caller's own mistake, noise.
 
         Runs after the refusing transaction has rolled back. The journal

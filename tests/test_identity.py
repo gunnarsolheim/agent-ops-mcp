@@ -20,19 +20,19 @@ SOCK = "/run/user/1000/cc-socks/4242.sock"
 
 
 def _session_file(sessions, pid=4242, **fields):
-    data = {"pid": pid, "messagingSocketPath": SOCK, "name": "notes-b2", **fields}
+    data = {"pid": pid, "messagingSocketPath": SOCK, "name": "session-b2", **fields}
     (sessions / f"{pid}.json").write_text(json.dumps(data))
 
 
 def test_session_name_from_the_claude_registry(env):
-    """Before (DOGFOOD.md snag 4): the identity was the bare socket number,
+    """Before: the identity was the bare socket number,
     "4242", so a refusal said "held by 4242" and nobody knew who to ask.
     The name makes it readable; the pid keeps it unique, because two
     sessions can share a name (ListAgents disambiguates them with [ref])."""
     mp, sessions = env
     mp.setenv("CLAUDE_CODE_MESSAGING_SOCKET", SOCK)
     _session_file(sessions)
-    assert resolve_owner() == ("notes-b2/4242", "CLAUDE_SESSION_REGISTRY")
+    assert resolve_owner() == ("session-b2/4242", "CLAUDE_SESSION_REGISTRY")
 
 
 @pytest.mark.parametrize("write", [
@@ -81,7 +81,7 @@ def _running(proc, pid, start):
     (proc / str(pid) / "stat").write_text(f"{pid} (claude (x) y) " + " ".join(fields))
 
 
-def _registered(env, pid, start, name="notes-b2"):
+def _registered(env, pid, start, name="session-b2"):
     _, sessions = env
     (sessions / f"{pid}.json").write_text(json.dumps(
         {"pid": pid, "name": name, "procStart": str(start),
@@ -91,35 +91,35 @@ def _registered(env, pid, start, name="notes-b2"):
 def test_alive_when_pid_and_start_time_match(env, proc):
     _registered(env, 4242, 777)
     _running(proc, 4242, 777)
-    assert holder_state("notes-b2/4242") == "alive"
+    assert holder_state("session-b2/4242") == "alive"
 
 
 def test_gone_when_the_process_has_exited(env, proc):
     _registered(env, 4242, 777)
-    assert holder_state("notes-b2/4242") == "gone"
+    assert holder_state("session-b2/4242") == "gone"
     assert holder_state("4242") == "gone"  # the bare-pid identity from the socket fallback
 
 
 def test_gone_when_the_pid_was_reused(env, proc):
     _registered(env, 4242, 777)
     _running(proc, 4242, 999)  # same pid, different process
-    assert holder_state("notes-b2/4242") == "gone"
+    assert holder_state("session-b2/4242") == "gone"
 
 
 def test_gone_when_no_session_file_and_no_process(env, proc):
-    assert holder_state("notes-b2/4242") == "gone"
+    assert holder_state("session-b2/4242") == "gone"
 
 
 def test_unknown_is_never_gone(env, proc):
     """No positive evidence → 'unknown', which shows as a normal HELD."""
     _running(proc, 4242, 777)                       # running, but no session file to compare
-    assert holder_state("notes-b2/4242") == "unknown"
+    assert holder_state("session-b2/4242") == "unknown"
     for owner in ("sess-a", "alice", "deploy-bot", "a/b", ""):  # not a session identity
         assert holder_state(owner) == "unknown", owner
 
 
 def test_a_number_that_cannot_be_a_pid_is_unknown_not_gone(proc):
-    """Review 2026-09-30: '4242424' and 'claude/99999999' read GONE, though no
+    """'4242424' and 'claude/99999999' read GONE, though no
     such pid can exist (pid_max): its absence from /proc is no evidence."""
     for owner in ("4242424", "claude/99999999", "0"):
         assert holder_state(owner) == "unknown", owner

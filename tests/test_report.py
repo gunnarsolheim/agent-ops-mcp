@@ -83,8 +83,8 @@ def test_locks_checks_and_commit_warnings(ops):
 
 
 def test_forced_release_written_by_lib_is_counted(ops):
-    """2026-11-20: report counted 0 forced releases while the journal held FORCE-released rows (WSL 11-11,
-    host-a box-deploy 11-09 + gpu 11-19) - the counter matched only notes starting "released"."""
+    """The report once counted 0 forced releases while the journal held FORCE-released rows on two
+    hosts: the counter matched only notes starting "released"."""
     ops.claim("bench", "a/1", "x")
     ops.release("bench", "b/2", force=True)
     ops.claim("bench", "c/3", "y")                    # another owner, within 10 min of the forced release
@@ -143,26 +143,26 @@ def test_pin_cut_without_a_pin_is_refused(ops):
 
 
 def test_claim_guard_refusals_are_not_m5_refused_claims(tmp_path, monkeypatch):
-    """A guard refusal is the hook working, not a lock conflict (review 2026-10-13)."""
+    """A guard refusal is the hook working, not a lock conflict."""
     from agent_ops.lib import AgentOps
     from agent_ops.report import report
     monkeypatch.setenv("AGENT_OPS_DB", str(tmp_path / "ops.db"))
     ops = AgentOps()
-    ops.log_event("claim-guard", "me-1/1", "REFUSED tia-bench: powershell -File compile.ps1")
+    ops.log_event("claim-guard", "me-1/1", "REFUSED plc-bench: powershell -File compile.ps1")
     out = report(ops, since="1h")
     ops.close()
-    m5 = next(l for l in out.splitlines() if l.startswith("M5"))
+    m5 = next(line for line in out.splitlines() if line.startswith("M5"))
     assert "refused 0 (" in m5 and "claim-guard refusals" in m5 and m5.rstrip().endswith("1")
 
 
-# ── 2026-10-20: up-front overrides counted directly; unpaired refusals listed by row id ──
+# ── up-front overrides counted directly; unpaired refusals listed by row id ──
 
 def rows_with_ids(ops):
     return ops._conn.execute("SELECT id, resource, at, owner, note FROM journal ORDER BY id").fetchall()  # noqa: SLF001
 
 
 def test_up_front_override_is_counted_directly_not_by_subtraction(ops):
-    """2026-10-19 (host-a): `overridden − pairs` printed −1 because M3's pairs also take an OVERRIDE(OK).
+    """`overridden − pairs` once printed −1 because M3's pairs also take an OVERRIDE(OK).
     One OVERRIDE(FAIL) with no refusal before it, plus a FAIL answered by an OVERRIDE(OK): up front = 1."""
     seed(ops, [
         ("hook-r-push", "2026-10-01T10:00:00+00:00", "a/1", "OVERRIDE(FAIL) [b/2 agreed 09:58] " + push(2, 1, 1)),
@@ -177,7 +177,7 @@ def test_up_front_override_is_counted_directly_not_by_subtraction(ops):
 
 
 def test_two_pairs_and_one_overridden_refusal_give_zero_up_front_never_minus_one(ops):
-    """The exact host-a shape of 2026-10-19: 1 OVERRIDE(FAIL) row (paired) + 1 FAIL→OVERRIDE(OK) pair → 1 − 2 = −1 before."""
+    """The exact shape seen in use: 1 OVERRIDE(FAIL) row (paired) + 1 FAIL→OVERRIDE(OK) pair → 1 − 2 = −1 before."""
     seed(ops, [
         ("hook-r-push", "2026-10-01T09:00:00+00:00", "a/1", "FAIL " + push(1, 0, 1)),
         ("hook-r-push", "2026-10-01T09:01:00+00:00", "a/1", "OVERRIDE(FAIL) [b/2 agreed] " + push(1, 0, 1)),
@@ -205,7 +205,7 @@ def test_a_retry_counts_as_a_refusal_before_the_override(ops):
 
 
 def test_unpaired_refusals_are_listed_by_journal_id(ops):
-    """2026-10-14: the formula said 4 where the rows gave 3; now the rows themselves are listed, so
+    """The formula once said 4 where the rows gave 3; now the rows themselves are listed, so
     'look at each by hand' needs no SQL. 75-min override and never-answered are listed; consented is not."""
     seed(ops, [
         ("hook-r-push", "2026-10-03T08:00:00+00:00", "a/1", "FAIL " + push(1, 0, 1)),            # id 1: overridden 75 min later
@@ -235,7 +235,7 @@ def test_rows_without_ids_still_work_and_print_no_ids(ops):
 
 
 def test_a_refusal_answered_by_pushing_own_commits_only_is_its_own_class(ops):
-    """2026-10-20, #1092 looked at: refused with a peer's 4-second-old commit, pushed its own sha alone 12 s later
+    """A case seen in use: refused with a peer's 4-second-old commit, pushed its own sha alone 12 s later
     (OK, fewer commits), the peer pushed its own 65 s after. Not 'neither within 1 h': the refusal worked."""
     seed(ops, [
         ("hook-r-push", "2026-10-13T13:19:23+00:00", "a/1", "FAIL " + push(2, 1, 1)),          # id 1
@@ -254,8 +254,8 @@ def test_a_refusal_answered_by_pushing_own_commits_only_is_its_own_class(ops):
 
 
 def test_a_refusal_followed_by_the_held_peer_pushing_is_its_own_class(ops):
-    """2026-11-03, #1833 looked at: botrepo-83 refused (its 1 commit + 2 of infra-34's); 86 s later infra-34
-    was refused too and overrode with a reason naming botrepo-83's go. Not 'neither within 1 h'. A refusal that held
+    """A case seen in use: session-a refused (its 1 commit + 2 of session-b's); 86 s later session-b
+    was refused too and overrode with a reason naming session-a's go. Not 'neither within 1 h'. A refusal that held
     no other running session's commits, or a peer push after the hour, stays on the by-hand list."""
     seed(ops, [
         ("hook-r-push", "2026-10-26T14:53:57+00:00", "a/1", "FAIL " + push(3, 1, 2)),                       # id 1
@@ -273,8 +273,8 @@ def test_a_refusal_followed_by_the_held_peer_pushing_is_its_own_class(ops):
 
 
 def test_a_refusal_answered_after_the_session_restarted_counts_as_consented(ops):
-    """WSL review 2026-12-07 (M2 #799 / #1262): the owner's pid changes when a session restarts or is
-    resumed; the consented push from the same session must still answer its refusal."""
+    """The owner's pid changes when a session restarts or is resumed; the consented push from the same
+    session must still answer its refusal."""
     seed(ops, [
         ("hook-r-push", "2026-12-01T10:00:00+00:00", "a-1/111", "FAIL " + push(2, 1, 1)),
         ("hook-r-push", "2026-12-01T10:26:00+00:00", "a-1/222", "CONSENTED " + push(2, 1, 0, 0, 0, 1)),
@@ -284,7 +284,7 @@ def test_a_refusal_answered_after_the_session_restarted_counts_as_consented(ops)
 
 
 def test_an_unknown_push_carrying_consented_commits_answers_the_refusal(ops):
-    """host-a 2026-12-07 (#2671 #3075 #3084): after the consent the range also held an ENDED session's commit,
+    """A case seen in use: after the consent the range also held an ENDED session's commit,
     so the push was journaled UNKNOWN, not CONSENTED. An UNKNOWN without consented commits answers nothing."""
     seed(ops, [
         ("hook-r-push", "2026-12-01T10:00:00+00:00", "a-1/111", "FAIL " + push(3, 1, 1, 1)),

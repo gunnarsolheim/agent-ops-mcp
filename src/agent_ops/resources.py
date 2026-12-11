@@ -14,8 +14,8 @@ Config (TOML), re-read on every call so an edit applies at once:
 An entry may also carry `guard`, regexes for the Bash commands that write to
 it (see guard.py, the Claude Code PreToolUse claim guard):
 
-    [resources.tia-bench]
-    description = "TIA Portal + PLCs: import, compile, download"
+    [resources.plc-bench]
+    description = "PLC toolchain: import, compile, download"
     guard = ['\\b(?:powershell|pwsh)\\b[^|;&\\n]*?(?<![\\w-])(?:import|compile|download)[\\w-]*\\.ps1']
 
 No file = no registry: any valid name is accepted, as before. A malformed

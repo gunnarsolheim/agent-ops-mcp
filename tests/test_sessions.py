@@ -1,5 +1,5 @@
-"""`agent-ops sessions` (2026-10-13): running sessions from Claude Code's registry, messages from
-transcripts. The cases are the ones the WSL prototype got wrong first: messages quoted in tool
+"""`agent-ops sessions`: running sessions from Claude Code's registry, messages from
+transcripts. The cases are the ones an early prototype got wrong first: messages quoted in tool
 output counted as received, one message counted three times (queued, attachment, user turn), a
 socket address instead of a name, and a /clear that hid the earlier transcript."""
 import json
@@ -102,18 +102,18 @@ def test_overview_lists_claims_and_flags_ones_held_by_gone_sessions(box, capsys)
     register("100", "repo-a1", "s1", str(tmp), "5000")
     write(proj / ("-" + str(tmp).strip("/").replace("/", "-").replace("_", "-")) / "s1.jsonl", [])
     ops = AgentOps()
-    ops.claim("tia-bench", "repo-a1/100", why="compile", until="+10m")
+    ops.claim("plc-bench", "repo-a1/100", why="compile", until="+10m")
     ops.claim("net", "ghost-9/4242", why="left", until="+10m")
     ops.claim("tv", "dev", why="pinned")
     out = "\n".join(overview(ops, hours=1))
     ops.close()
-    assert "repo-a1" in out and "claims: tia-bench (until" in out
+    assert "repo-a1" in out and "claims: plc-bench (until" in out
     assert "not running (pid 4242): net" in out
     assert "claims held by dev (not a session): tv" in out
 
 
 def test_clear_chain_reaches_a_resumed_transcript_with_a_late_marker(box):
-    """Live miss on 2026-10-13: the SessionStart:clear marker sat at line 46 (after mode, snapshots and
+    """A live miss: the SessionStart:clear marker sat at line 46 (after mode, snapshots and
     the /clear command record) and the previous transcript had begun the day before the pid started
     (a resumed session). Both must still chain."""
     tmp, proj, register = box
@@ -174,8 +174,8 @@ def test_waiting_session_shows_what_it_waits_for_and_counts_as_waiting_on_you(bo
 
 
 def test_a_send_refused_by_a_hook_is_not_counted(tmp_path):
-    """Live miss on 2026-11-13: infra-d4's 3 SendMessage calls refused by approx_check (PreToolUse) were
-    counted as sent (dash-aa×11 for 10 delivered). The refusal is a tool_result with is_error: true."""
+    """A live miss: a session's 3 SendMessage calls refused by a PreToolUse hook were
+    counted as sent (11 to one peer for 10 delivered). The refusal is a tool_result with is_error: true."""
     def call(tid, to, sec_ago):
         return {"type": "assistant", "timestamp": iso(sec_ago), "message": {"content": [
             {"type": "tool_use", "id": tid, "name": "SendMessage", "input": {"to": to, "message": "x"}}]}}

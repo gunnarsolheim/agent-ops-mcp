@@ -19,7 +19,7 @@ def test_relative_minutes_and_hours():
 
 
 def test_a_bare_duration_means_plus(now=datetime(2026, 9, 24, 12, 0, tzinfo=timezone.utc)):
-    """DOGFOOD snag 9: `--until 15m` was refused and two sessions typed it first (09-30, 10-08)."""
+    """`--until 15m` was refused, and sessions typed it that way first."""
     assert parse_deadline("15m", now=now) == parse_deadline("+15m", now=now)
     assert parse_deadline("2h", now=now) == parse_deadline("+2h", now=now)
     with pytest.raises(ValueError):
@@ -47,7 +47,7 @@ def test_malformed_refuses():
         parse_deadline("25:99")
 
 
-# --- parse_since: journal --since, the backwards twin (2026-10-08 review) ---
+# --- parse_since: journal --since, the backwards twin ---
 from datetime import datetime, timezone, timedelta  # noqa: E402
 
 from agent_ops.timeparse import parse_since  # noqa: E402
